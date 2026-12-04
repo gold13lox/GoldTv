@@ -220,6 +220,8 @@ fun PosterCard(
     progress: Float? = null,
     number: Int? = null,
     baseWidth: Dp = 130.dp,
+    /** Title under the poster; compact rows leave it out (the hero above shows the focused title). */
+    showTitle: Boolean = true,
 ) {
     val lib = Graph.library
     val appearance = LocalAppearance.current
@@ -281,12 +283,14 @@ fun PosterCard(
                     Box(Modifier.fillMaxSize().border(1.dp, GoldTokens.Line, GoldTokens.ShapeM))
                 }
             }
-            Text(
-                item.title, Modifier.padding(top = 7.dp, start = 2.dp), fontSize = 13.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = if (cardFocused) GoldTokens.TextHi else GoldTokens.TextDim,
-                fontWeight = if (cardFocused) FontWeight.SemiBold else FontWeight.Normal,
-            )
+            if (showTitle) {
+                Text(
+                    item.title, Modifier.padding(top = 7.dp, start = 2.dp), fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (cardFocused) GoldTokens.TextHi else GoldTokens.TextDim,
+                    fontWeight = if (cardFocused) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
         }
     }
 }
@@ -298,24 +302,42 @@ fun ItemRow(
     onFocused: (CatalogItem) -> Unit = {},
     onLongClick: ((CatalogItem) -> Unit)? = null,
     progress: (CatalogItem) -> Float? = { null },
+    /** Netflix-style density for Home / Movies / Series: small title, ~100dp posters, no caption. */
+    compact: Boolean = false,
 ) {
     if (row.items.isEmpty()) return
+    val gutter = if (compact) CompactGutter else GoldTokens.Gutter
     Column {
-        SectionTitle(row.title, Modifier.padding(start = GoldTokens.Gutter))
+        if (compact) {
+            Text(
+                row.title, Modifier.padding(start = gutter + 2.dp, top = 4.dp),
+                fontSize = 15.sp, color = GoldTokens.TextHi, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            SectionTitle(row.title, Modifier.padding(start = gutter))
+        }
         LazyRow(
-            contentPadding = PaddingValues(horizontal = GoldTokens.Gutter, vertical = 8.dp),
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(GoldTokens.Gap),
+            contentPadding = PaddingValues(horizontal = gutter, vertical = 8.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (compact) 10.dp else GoldTokens.Gap),
         ) {
             itemsIndexed(row.items, key = { i, x -> "$i-${x.key}" }) { i, item ->
                 PosterCard(
                     item, onClick = { onClick(item) }, onFocused = { onFocused(item) },
                     onLongClick = onLongClick?.let { f -> { f(item) } },
                     progress = progress(item), number = if (row.numbered) i + 1 else null,
+                    baseWidth = if (compact) CompactPosterWidth else 130.dp,
+                    showTitle = !compact,
                 )
             }
         }
     }
 }
+
+/** Left edge of compact rows and the hero on Home / Movies / Series. */
+val CompactGutter = 28.dp
+/** Poster width in compact rows: three rows fit on a 540dp-tall TV screen with a small hero. */
+val CompactPosterWidth = 100.dp
 
 /** Full-bleed background image with a soft vignette so text on top always reads. */
 @Composable

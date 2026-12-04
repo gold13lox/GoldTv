@@ -16,13 +16,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,17 +40,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.reelbox.tv.Graph
@@ -73,6 +82,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 @Composable
 fun MainScreen(vm: AppViewModel) {
@@ -105,35 +115,43 @@ fun MainScreen(vm: AppViewModel) {
 private fun NavRail(vm: AppViewModel) {
     val accent = MaterialTheme.colorScheme.primary
     Column(
-        Modifier.width(190.dp).fillMaxHeight()
+        Modifier.width(148.dp).fillMaxHeight()
             .background(GoldTokens.Panel.copy(alpha = 0.92f))
             // Hairline on the right edge, TiviMate-style, instead of a hard colour change.
             .drawBehind { drawRect(GoldTokens.Line, topLeft = Offset(size.width - 1.dp.toPx(), 0f), size = Size(1.dp.toPx(), size.height)) }
-            .padding(top = 22.dp, bottom = 18.dp, start = 14.dp, end = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(top = 16.dp, bottom = 14.dp, start = 10.dp, end = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        // Wordmark: always brand gold, whatever accent is picked.
-        Text(
-            "GoldTv", Modifier.padding(start = 10.dp, bottom = 2.dp),
-            style = MaterialTheme.typography.headlineSmall.copy(
-                brush = GoldTokens.goldBrush, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.6).sp,
-            ),
-            maxLines = 1,
-        )
+        // Wordmark: a small "G" mark + name, always brand gold whatever accent is picked.
+        Row(Modifier.padding(start = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(20.dp).background(GoldTokens.goldBrush, RoundedCornerShape(5.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("G", color = GoldTokens.Ink, fontSize = 13.sp, fontWeight = FontWeight.Black)
+            }
+            Text(
+                "GoldTv", Modifier.padding(start = 7.dp),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    brush = GoldTokens.goldBrush, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.3).sp,
+                ),
+                maxLines = 1,
+            )
+        }
         val p = vm.profile
         Focusable(onClick = { vm.reset(Screen.Profiles) }, modifier = Modifier.fillMaxWidth(), shape = GoldTokens.ShapeS, focusScale = 1.03f) { focused ->
             Row(
-                Modifier.fillMaxWidth().background(if (focused) GoldTokens.focusFill(accent) else Color.Transparent).padding(8.dp),
+                Modifier.fillMaxWidth().background(if (focused) GoldTokens.focusFill(accent) else Color.Transparent).padding(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                app.reelbox.tv.ui.components.ProfileAvatar(p, size = 30.dp, corner = 8.dp, letterSize = 14.sp)
+                app.reelbox.tv.ui.components.ProfileAvatar(p, size = 24.dp, corner = 6.dp, letterSize = 12.sp)
                 Text(
-                    p?.name ?: "", Modifier.padding(start = 10.dp), color = if (focused) GoldTokens.TextHi else GoldTokens.TextDim,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                    p?.name ?: "", Modifier.padding(start = 8.dp), color = if (focused) GoldTokens.TextHi else GoldTokens.TextDim,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
-        VSpace(10.dp)
+        VSpace(6.dp)
         val initial = remember { FocusRequester() }
         Tab.entries.forEach { t ->
             val selected = vm.tab == t
@@ -152,24 +170,24 @@ private fun NavRail(vm: AppViewModel) {
                                 else -> Color.Transparent
                             },
                         )
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Selected tab: a short accent bar on the left.
                     Box(
-                        Modifier.padding(start = 4.dp).width(3.dp).height(18.dp)
+                        Modifier.padding(start = 4.dp).width(3.dp).height(16.dp)
                             .background(if (selected) accent else Color.Transparent, RoundedCornerShape(2.dp)),
                     )
                     Text(
-                        t.label, Modifier.padding(start = 11.dp),
+                        t.label, Modifier.padding(start = 9.dp),
                         color = if (focused || selected) GoldTokens.TextHi else GoldTokens.TextDim,
                         fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Normal,
-                        style = MaterialTheme.typography.bodyLarge, maxLines = 1,
+                        style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                     )
                 }
             }
         }
-        app.reelbox.tv.ui.components.VpnBadge(Modifier.padding(start = 8.dp, top = 14.dp))
+        app.reelbox.tv.ui.components.VpnBadge(Modifier.padding(start = 6.dp, top = 10.dp))
         LaunchedEffect(Unit) { runCatching { initial.requestFocus() } }
     }
 }
@@ -199,19 +217,9 @@ fun HomeTab(vm: AppViewModel) {
         Graph.meta.version.collectAsState().value
         Backdrop(hero?.let { lib.backdrop(it) })
         Column(Modifier.fillMaxSize()) {
-            Hero(hero, Modifier.height(270.dp).fillMaxWidth())
+            Hero(hero, Modifier.height(HERO_HEIGHT).fillMaxWidth())
             if (rows.isEmpty()) Centered("Building your home screen…")
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 60.dp)) {
-                items(rows, key = { it.title }) { row ->
-                    ItemRow(
-                        row,
-                        onClick = { vm.open(it) },
-                        onFocused = { hero = it },
-                        onLongClick = { vm.toggleFavorite(it.key); vm.say(if (vm.isFavorite(it.key)) "Added to My list" else "Removed from My list") },
-                        progress = { item -> p?.let { pr -> Graph.store.data(pr.id).history[item.key]?.fraction } },
-                    )
-                }
-            }
+            else CompactRows(vm, rows, onFocused = { hero = it }, modifier = Modifier.weight(1f))
         }
     }
 }
@@ -219,11 +227,14 @@ fun HomeTab(vm: AppViewModel) {
 private fun buildHomeRows(vm: AppViewModel): List<Library.Row> {
     val lib = Graph.library
     val p = vm.profile ?: return emptyList()
-    val movies = lib.movies(p)
-    val series = lib.series(p)
+    val allMovies = lib.movies(p)
+    val allSeries = lib.series(p)
+    // Recommendations: English-language titles plus internationally acclaimed ones (see Library.recommendable).
+    val movies = allMovies.filter { lib.recommendable(it) }
+    val series = allSeries.filter { lib.recommendable(it) }
     val rows = ArrayList<Library.Row>()
     rows += Library.Row("Continue watching", lib.continueWatching(p.id))
-    val trending = lib.itemsForCredits(vm.trending, p).take(10)
+    val trending = lib.itemsForCredits(vm.trending, p).filter { lib.recommendable(it) }.take(10)
     rows += if (trending.size >= 5) Library.Row("Top 10 today", trending, numbered = true)
     else Library.Row("Top 10 new releases", lib.topRated(lib.recentlyAdded(movies + series, 150), 10), numbered = true)
     lib.becauseYouWatched(p.id, p)?.let { rows += it }
@@ -236,46 +247,52 @@ private fun buildHomeRows(vm: AppViewModel): List<Library.Row> {
         val items = lib.byGenre(movies + series, g)
         if (items.size >= 4) rows += Library.Row(g, lib.topRated(items, 30).ifEmpty { items.take(30) })
     }
+    // Acclaimed films in other languages, kept together near the bottom.
+    val world = (allMovies + allSeries).filter { lib.acclaimed(it) && !lib.isEnglish(it) }
+    rows += Library.Row("World cinema", world.sortedByDescending { lib.quality(it) }.take(30))
     return rows.filter { it.items.isNotEmpty() }
 }
 
-/** Big title area at the top that follows whatever is focused. */
+/** Height of the title area on Home / Movies / Series: small, so three rows fit below it. */
+private val HERO_HEIGHT = 148.dp
+
+/** Title area at the top-left, over the backdrop, following whatever is focused. */
 @Composable
 fun Hero(item: CatalogItem?, modifier: Modifier = Modifier) {
     val lib = Graph.library
-    Column(modifier.padding(start = 40.dp, top = 30.dp, end = 160.dp)) {
+    Column(modifier.padding(start = app.reelbox.tv.ui.components.CompactGutter + 2.dp, top = 16.dp, end = 220.dp)) {
         if (item == null) return@Column
         val m = Graph.meta.get(item.key)
         if (m?.logo != null) {
-            AsyncImage(model = m.logo, contentDescription = item.title, modifier = Modifier.heightIn(max = 90.dp).width(360.dp), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
+            AsyncImage(model = m.logo, contentDescription = item.title, modifier = Modifier.heightIn(max = 46.dp).width(240.dp), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
         } else {
             Text(
-                item.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold,
-                color = GoldTokens.TextHi, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                item.title, fontSize = 24.sp, lineHeight = 28.sp, fontWeight = FontWeight.ExtraBold,
+                color = GoldTokens.TextHi, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        VSpace(10.dp)
-        MetaLine(item)
-        VSpace(10.dp)
+        VSpace(6.dp)
+        MetaLine(item, fontSize = 13.sp)
+        VSpace(6.dp)
         Text(
-            lib.plot(item) ?: "", Modifier.widthIn(max = 620.dp), color = GoldTokens.TextHi.copy(alpha = 0.78f),
-            maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 21.sp,
+            lib.plot(item) ?: "", Modifier.widthIn(max = 540.dp), color = GoldTokens.TextHi.copy(alpha = 0.78f),
+            maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, lineHeight = 18.sp,
         )
     }
 }
 
 /** "2021 · Sci-Fi, Drama · 2h 35m · IMDb 8.0 · RT 83% · TMDB 7.8 · 4K" */
 @Composable
-fun MetaLine(item: CatalogItem) {
+fun MetaLine(item: CatalogItem, fontSize: TextUnit = TextUnit.Unspecified) {
     val lib = Graph.library
     val m = Graph.meta.get(item.key)
     val metaColor = GoldTokens.TextHi.copy(alpha = 0.82f)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        lib.year(item)?.let { Text("$it", color = metaColor) }
+    Row(horizontalArrangement = Arrangement.spacedBy(if (fontSize == TextUnit.Unspecified) 12.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        lib.year(item)?.let { Text("$it", color = metaColor, fontSize = fontSize) }
         val g = lib.genres(item).take(3)
-        if (g.isNotEmpty()) Text(g.take(2).joinToString(", "), color = metaColor, maxLines = 1)
-        m?.runtimeMin?.takeIf { it > 0 }?.let { Text(if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m", color = metaColor) }
-        m?.seasons?.let { Text(if (it == 1) "1 season" else "$it seasons", color = metaColor) }
+        if (g.isNotEmpty()) Text(g.take(2).joinToString(", "), color = metaColor, maxLines = 1, fontSize = fontSize)
+        m?.runtimeMin?.takeIf { it > 0 }?.let { Text(if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m", color = metaColor, fontSize = fontSize) }
+        m?.seasons?.let { Text(if (it == 1) "1 season" else "$it seasons", color = metaColor, fontSize = fontSize) }
         m?.imdb?.let { RatingPill("IMDb", "%.1f".format(it), Color(0xFFF5C518), Color.Black) }
         m?.rottenTomatoes?.let { RatingPill("RT", "$it%", if (it >= 60) Color(0xFFFA320A) else Color(0xFF6AB04C), Color.White) }
         m?.tmdb?.let { RatingPill("TMDB", "%.1f".format(it), Color(0xFF01B4E4), Color.Black) }
@@ -292,6 +309,60 @@ fun RatingPill(label: String, value: String, bg: Color, fg: Color) {
     }
 }
 
+/**
+ * Netflix-style stack of compact rows. The row that has focus is kept in the middle of the list,
+ * so the row above and the row below always peek in (about three rows on screen).
+ */
+@Composable
+private fun CompactRows(
+    vm: AppViewModel,
+    rows: List<Library.Row>,
+    onFocused: (CatalogItem) -> Unit,
+    modifier: Modifier = Modifier,
+    header: (@Composable () -> Unit)? = null,
+) {
+    val p = vm.profile
+    val listState = rememberLazyListState()
+    var focusedIndex by remember { mutableStateOf(-1) }
+    KeepFocusedRowCentred(listState, focusedIndex)
+    val offset = if (header != null) 1 else 0
+    LazyColumn(modifier.fillMaxWidth(), state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
+        if (header != null) {
+            item(key = "header") {
+                Box(Modifier.onFocusChanged { if (it.hasFocus) focusedIndex = 0 }) { header() }
+            }
+        }
+        itemsIndexed(rows, key = { _, r -> r.title }) { i, row ->
+            Box(Modifier.onFocusChanged { if (it.hasFocus) focusedIndex = i + offset }) {
+                ItemRow(
+                    row,
+                    onClick = { vm.open(it) },
+                    onFocused = onFocused,
+                    onLongClick = { vm.toggleFavorite(it.key); vm.say(if (vm.isFavorite(it.key)) "Added to My list" else "Removed from My list") },
+                    progress = { item -> p?.let { pr -> Graph.store.data(pr.id).history[item.key]?.fraction } },
+                    compact = true,
+                )
+            }
+        }
+    }
+}
+
+/** Scrolls the list so the item at [focusedIndex] sits a little above the middle of the viewport. */
+@Composable
+private fun KeepFocusedRowCentred(state: LazyListState, focusedIndex: Int) {
+    LaunchedEffect(state, focusedIndex) {
+        if (focusedIndex < 0) return@LaunchedEffect
+        // Let focus's own bring-into-view start first; this scroll then replaces it.
+        withFrameNanos { }
+        val info = state.layoutInfo
+        val row = info.visibleItemsInfo.firstOrNull { it.index == focusedIndex } ?: return@LaunchedEffect
+        val viewport = info.viewportEndOffset - info.viewportStartOffset
+        val target = info.viewportStartOffset + ((viewport - row.size) * 0.45f).toInt()
+        val delta = (row.offset - target).toFloat()
+        if (abs(delta) > 2f) state.animateScrollBy(delta, tween(240, easing = FastOutSlowInEasing))
+    }
+}
+
 // ============================ BROWSE ============================
 
 private enum class Sort(val label: String) { RATING("Top rated"), ADDED("Recently added"), AZ("A–Z"), YEAR("Newest") }
@@ -299,9 +370,9 @@ private enum class Sort(val label: String) { RATING("Top rated"), ADDED("Recentl
 // ============================ MOVIES / SERIES (Netflix-style) ============================
 
 /**
- * Movies / Series tab: a big hero that follows focus, then rows chosen by real ratings
- * (IMDb / Rotten Tomatoes / TMDB) instead of the provider's own order. "Browse by genre"
- * opens a full grid with a genre list on the left.
+ * Movies / Series tab: a small hero that follows focus, then compact rows chosen by real ratings
+ * (IMDb / Rotten Tomatoes / TMDB) instead of the provider's own order, English first.
+ * "All movies" / a genre chip opens a full grid with a genre list on the left.
  */
 @Composable
 fun BrowseTab(vm: AppViewModel, kind: Kind) {
@@ -338,29 +409,21 @@ fun BrowseTab(vm: AppViewModel, kind: Kind) {
         Graph.meta.version.collectAsState().value
         Backdrop(hero?.let { lib.backdrop(it) })
         Column(Modifier.fillMaxSize()) {
-            Hero(hero, Modifier.height(230.dp).fillMaxWidth())
+            Hero(hero, Modifier.height(HERO_HEIGHT).fillMaxWidth())
             if (rows.isEmpty()) Centered("Picking the good stuff…")
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 60.dp)) {
-                item(key = "browse") {
-                    Column {
-                        SectionTitle("Browse", Modifier.padding(start = 40.dp))
-                        LazyRow(contentPadding = PaddingValues(horizontal = 40.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item { Chip("🔍 Search", false, { vm.tab = Tab.SEARCH }) }
-                            item { Chip(if (kind == Kind.MOVIE) "All movies" else "All series", false, { gridGenre = null; gridOpen = true }) }
-                            items(genreChips, key = { it }) { g -> Chip(g, false, { gridGenre = g; gridOpen = true }) }
-                        }
+            else CompactRows(
+                vm, rows, onFocused = { hero = it }, modifier = Modifier.weight(1f),
+                header = {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = app.reelbox.tv.ui.components.CompactGutter, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item { Chip("🔍 Search", false, { vm.tab = Tab.SEARCH }) }
+                        item { Chip(if (kind == Kind.MOVIE) "All movies" else "All series", false, { gridGenre = null; gridOpen = true }) }
+                        items(genreChips, key = { it }) { g -> Chip(g, false, { gridGenre = g; gridOpen = true }) }
                     }
-                }
-                items(rows, key = { it.title }) { row ->
-                    ItemRow(
-                        row,
-                        onClick = { vm.open(it) },
-                        onFocused = { hero = it },
-                        onLongClick = { vm.toggleFavorite(it.key); vm.say(if (vm.isFavorite(it.key)) "Added to My list" else "Removed from My list") },
-                        progress = { item -> p?.let { pr -> Graph.store.data(pr.id).history[item.key]?.fraction } },
-                    )
-                }
-            }
+                },
+            )
         }
     }
 }
@@ -369,8 +432,11 @@ fun BrowseTab(vm: AppViewModel, kind: Kind) {
 private fun buildBrowseRows(vm: AppViewModel, kind: Kind): List<Library.Row> {
     val lib = Graph.library
     val p = vm.profile ?: return emptyList()
-    val pool = if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p)
-    if (pool.isEmpty()) return emptyList()
+    val everything = if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p)
+    if (everything.isEmpty()) return emptyList()
+    // Recommendation rows: English-language titles plus internationally acclaimed ones. The rest stays
+    // reachable through "World cinema", the grid ("All languages") and search.
+    val pool = everything.filter { lib.recommendable(it) }
     val noun = if (kind == Kind.MOVIE) "movies" else "series"
     val nowYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
     // Rotate the picks once a day so the rows don't show the same 30 titles forever.
@@ -396,7 +462,7 @@ private fun buildBrowseRows(vm: AppViewModel, kind: Kind): List<Library.Row> {
     val newGood = lib.recentlyAdded(pool, 300).filter { qual(it) >= 6.6 }
     rows += Library.Row("New & worth watching", newGood.sortedByDescending { qual(it) }.take(30))
     // Netflix-style numbered Top 10 from what's trending on TMDB today, if it's in your playlist.
-    lib.itemsForCredits(vm.trending, p).filter { it.kind == kind }.take(10).takeIf { it.size >= 5 }?.let {
+    lib.itemsForCredits(vm.trending, p).filter { it.kind == kind && lib.recommendable(it) }.take(10).takeIf { it.size >= 5 }?.let {
         rows += Library.Row("Top 10 $noun today", it, numbered = true)
     }
     rows += Library.Row("Critically acclaimed", fresh(rated.filter { qual(it) >= 7.7 }))
@@ -424,6 +490,9 @@ private fun buildBrowseRows(vm: AppViewModel, kind: Kind): List<Library.Row> {
         val inGenre = rated.filter { g in lib.genres(it) && qual(it) >= 6.3 }
         if (inGenre.size >= 6) rows += Library.Row("Best of $g", fresh(inGenre))
     }
+    // Acclaimed titles in other languages, together near the bottom.
+    val world = everything.filter { lib.acclaimed(it) && !lib.isEnglish(it) }
+    rows += Library.Row(if (kind == Kind.MOVIE) "World cinema" else "World TV", fresh(world))
     rows += Library.Row("Recently added $noun", lib.recentlyAdded(pool))
     // Before ratings arrive (no TMDB/OMDb key, or first run) fall back to provider data.
     if (rated.size < 20) rows += Library.Row("Top rated $noun", lib.topRated(pool))
@@ -439,11 +508,17 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
     val p = vm.profile
     var genre by remember(kind) { mutableStateOf(startGenre) }
     var sort by remember(kind) { mutableStateOf(Sort.RATING) }
+    // Default: English-language titles plus acclaimed ones in any language; one press shows everything.
+    var allLanguages by remember(kind) { mutableStateOf(false) }
 
     // Filtering, counting and sorting 50k+ titles freezes a Fire TV Stick for a second or more:
     // done on a background thread, the grid fills in when it's ready.
-    val all by produceState(emptyList<CatalogItem>(), catalog, p, kind) {
-        value = withContext(Dispatchers.Default) { if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p) }
+    val all by produceState(emptyList<CatalogItem>(), catalog, p, kind, allLanguages, metaVersion / 200) {
+        val everyLanguage = allLanguages
+        value = withContext(Dispatchers.Default) {
+            val src = if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p)
+            if (everyLanguage) src else src.filter { lib.recommendable(it) }
+        }
     }
     val genreCounts by produceState(emptyList<Pair<String, Int>>(), all, metaVersion / 200) {
         val src = all
@@ -480,7 +555,7 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
     }
     var focusedTitle by remember(kind) { mutableStateOf<CatalogItem?>(null) }
     val gridState = rememberLazyGridState()
-    LaunchedEffect(genre, sort) { runCatching { gridState.scrollToItem(0) } }
+    LaunchedEffect(genre, sort, allLanguages) { runCatching { gridState.scrollToItem(0) } }
 
     Row(Modifier.fillMaxSize()) {
         // ---- Left: search, sort and genres (TiviMate-style list) ----
@@ -502,6 +577,11 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
             item(key = "sort") {
                 BrowseListItem("⇅  ${sort.label}", selected = false, onClick = {
                     sort = Sort.entries[(sort.ordinal + 1) % Sort.entries.size]
+                })
+            }
+            item(key = "lang") {
+                BrowseListItem(if (allLanguages) "🌐  All languages" else "🌐  English first", selected = false, onClick = {
+                    allLanguages = !allLanguages
                 })
             }
             item(key = "gap") { VSpace(8.dp) }
@@ -526,7 +606,7 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
             Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(genre ?: "All", style = MaterialTheme.typography.titleLarge, color = GoldTokens.TextHi)
                 Text(
-                    "  ·  ${shown.size} titles  ·  ${sort.label}",
+                    "  ·  ${shown.size} titles  ·  ${sort.label}  ·  ${if (allLanguages) "all languages" else "English + acclaimed"}",
                     color = GoldTokens.TextFaint, fontSize = 13.sp,
                 )
             }

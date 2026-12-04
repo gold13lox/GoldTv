@@ -115,7 +115,12 @@ data class Meta(
     val cast: List<PersonRef> = emptyList(),
     val directors: List<PersonRef> = emptyList(),
     val runtimeMin: Int? = null,
+    /** TMDB `original_language` (ISO 639-1, e.g. "en", "ar", "ko"); null = unknown. */
     val originalLanguage: String? = null,
+    /** TMDB `spoken_languages` (ISO 639-1 codes). */
+    val spokenLanguages: List<String> = emptyList(),
+    /** Number of IMDb votes behind [imdb] (from OMDb); 0 = unknown. */
+    val imdbVotes: Int = 0,
     val seasons: Int? = null,
     val fetchedAt: Long = 0,
     val notFound: Boolean = false,
