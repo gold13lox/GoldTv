@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Reelbox"
+rootProject.name = "GoldTv"
 include(":app")
