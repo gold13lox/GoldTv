@@ -566,6 +566,7 @@ fun SearchTab(vm: AppViewModel) {
         Box(Modifier.padding(horizontal = 40.dp).width(600.dp)) {
             Field("Search movies, series, channels, people… (typos are fine)", query) { query = it }
         }
+        PhoneRemoteHint(Modifier.padding(start = 40.dp, top = 2.dp))
         if (people.isNotEmpty()) {
             SectionTitle("People", Modifier.padding(start = 40.dp))
             LazyRow(contentPadding = PaddingValues(horizontal = 40.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -250,4 +250,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ),
         )
     }
+
+    // ======================= Phone remote (see data/PhoneRemoteServer.kt) =======================
+
+    /** Opens a title picked on the phone remote: details for movies/series, plays live channels. Any thread. */
+    fun openFromRemote(key: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val item = Graph.library.catalog.byKey[key] ?: return@post
+            val p = profile
+            val cur = current
+            if (p == null || cur is Screen.Setup || cur is Screen.Profiles) return@post say("Pick a profile on the TV first")
+            if (!lib.allowed(item, p)) return@post
+            // Leave the player first, so Back from the new screen doesn't restart the old stream.
+            while (stack.size > 1 && (current is Screen.Player || current is Screen.MultiView)) stack.removeAt(stack.lastIndex)
+            open(item)
+        }
+    }
+
+    /** The phone remote's Home button: back to GoldTv's home screen. Any thread. */
+    fun homeFromRemote() {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            if (profile == null || current is Screen.Setup || current is Screen.Profiles) return@post
+            tab = Tab.HOME
+            reset(Screen.Main)
+        }
+    }
 }
