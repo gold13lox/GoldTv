@@ -128,6 +128,7 @@ private fun NavRail(vm: AppViewModel) {
                 }
             }
         }
+        app.reelbox.tv.ui.components.VpnBadge(Modifier.padding(start = 8.dp, top = 14.dp))
         LaunchedEffect(Unit) { runCatching { initial.requestFocus() } }
     }
 }
