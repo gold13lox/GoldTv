@@ -31,6 +31,7 @@ class App : Application(), ImageLoaderFactory {
         Graph.library = Library(Graph.catalog, Graph.meta, Graph.store)
         Graph.health = ChannelHealth(this)
         app.reelbox.tv.net.NetworkMonitor.start(this)
+        app.reelbox.tv.data.Updater.start(this)
         app.reelbox.tv.data.PhoneRemoteServer.install(this)
         app.reelbox.tv.data.trakt.TraktSync.start(this)
     }

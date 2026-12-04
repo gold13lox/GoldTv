@@ -58,6 +58,7 @@ fun SettingsTab(vm: AppViewModel) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 28.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        UpdateSettings()
 
         // ---------------- Playlists ----------------
         Section("Playlists")

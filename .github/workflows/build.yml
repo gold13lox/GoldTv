@@ -62,8 +62,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VC=$((GITHUB_RUN_NUMBER + 100))
+          printf '%s\n0.1.%s\n' "$VC" "$VC" > version.txt
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest GoldTv.apk \
-            --title "GoldTv – latest build" \
+          gh release create latest GoldTv.apk version.txt \
+            --title "GoldTv 0.1.$VC" \
             --notes "Built automatically from commit ${GITHUB_SHA::7}. On the Fire TV Stick, open the Downloader app and enter: https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/GoldTv.apk" \
             --target "$GITHUB_SHA"
