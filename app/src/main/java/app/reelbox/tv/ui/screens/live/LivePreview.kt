@@ -47,13 +47,14 @@ import androidx.media3.ui.PlayerView
 import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.data.Programme
+import app.reelbox.tv.net.VpnGate
 import app.reelbox.tv.player.PlayerFactory
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.components.QualityBadge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
-private enum class PreviewStatus { IDLE, LOADING, PLAYING, ERROR }
+private enum class PreviewStatus { IDLE, LOADING, PLAYING, ERROR, BLOCKED }
 
 /** What the preview is playing: all sources of one channel, best first. */
 private class PreviewTarget(val key: String, val urls: List<String>) {
@@ -103,6 +104,12 @@ internal fun LivePreviewPane(
         target[0] = t
         ctrl.previewKey = ch.key
         exo.volume = 0f
+        if (t.urls.any { VpnGate.isNetworkUrl(it) } && !VpnGate.canPlay()) {
+            // Same rule as full screen: "Only play when VPN is on".
+            exo.stop()
+            status = PreviewStatus.BLOCKED
+            return
+        }
         if (t.urls.isEmpty()) {
             exo.stop()
             status = PreviewStatus.ERROR
@@ -156,7 +163,9 @@ internal fun LivePreviewPane(
                 }
                 Lifecycle.Event.ON_START -> {
                     val t = target[0]
-                    if (t != null && t.urls.isNotEmpty() && exo.playbackState == Player.STATE_IDLE) {
+                    if (t != null && t.urls.isNotEmpty() && exo.playbackState == Player.STATE_IDLE &&
+                        (VpnGate.canPlay() || t.urls.none { VpnGate.isNetworkUrl(it) })
+                    ) {
                         exo.volume = 0f
                         startUrl(t)
                     }
@@ -175,10 +184,14 @@ internal fun LivePreviewPane(
         val ch = focused ?: return@LaunchedEffect
         val alreadyOn = ch.key == ctrl.previewKey && status != PreviewStatus.ERROR && exo.playbackState != Player.STATE_IDLE
         if (!alreadyOn) {
-            delay(PREVIEW_DWELL_MS)
-            snapshotFlow { scrolling.value() }.first { !it }
+            if (ch.key != ctrl.instantKey) {
+                delay(PREVIEW_DWELL_MS)
+                snapshotFlow { scrolling.value() }.first { !it }
+            }
+            ctrl.instantKey = null
             start(ch)
         }
+        if (status == PreviewStatus.BLOCKED) return@LaunchedEffect
         snapshotFlow { status }.first { it == PreviewStatus.PLAYING }
         delay(UNMUTE_AFTER_MS)
         exo.volume = 1f
@@ -210,6 +223,7 @@ internal fun LivePreviewPane(
                 modifier = Modifier.fillMaxSize(),
             )
             val overlay = when {
+                status == PreviewStatus.BLOCKED -> "VPN required"
                 status == PreviewStatus.ERROR -> "Preview unavailable"
                 ctrl.previewKey == null -> if (focused == null) "Preview" else "…"
                 else -> null
@@ -224,6 +238,11 @@ internal fun LivePreviewPane(
 
 @Composable
 private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<String, List<Programme>>, numbers: Map<String, Int>) {
+    val now = clock.value
+    // `guide` is a key only: a new guide map means new programmes.
+    val (cur, next) = remember(ch?.key, guide, now) {
+        if (ch == null) Pair<Programme?, Programme?>(null, null) else Graph.epg.nowAndNext(ch.key, now)
+    }
     Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (ch == null) {
             Text("Move to a channel to preview it.", color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp)
@@ -245,8 +264,6 @@ private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<St
             }
         }
         Spacer(Modifier.height(4.dp))
-        val now = clock.value
-        val (cur, next) = nowNext(guide[ch.key], now)
         if (cur != null) {
             Text(cur.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val left = ((cur.stop - now) / 60_000L).coerceAtLeast(0L)

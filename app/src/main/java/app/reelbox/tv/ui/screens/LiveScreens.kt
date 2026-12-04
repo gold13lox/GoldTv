@@ -1,8 +1,10 @@
 package app.reelbox.tv.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,28 +14,45 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -53,7 +72,26 @@ import app.reelbox.tv.ui.components.Chip
 import app.reelbox.tv.ui.components.Focusable
 import app.reelbox.tv.ui.components.TvButton
 import app.reelbox.tv.ui.components.VSpace
-import coil.compose.AsyncImage
+import app.reelbox.tv.ui.screens.live.ChannelRow
+import app.reelbox.tv.ui.screens.live.FocusRegistry
+import app.reelbox.tv.ui.screens.live.GROUP_ALL
+import app.reelbox.tv.ui.screens.live.GROUP_DWELL_MS
+import app.reelbox.tv.ui.screens.live.GROUP_FAVORITES
+import app.reelbox.tv.ui.screens.live.GroupRow
+import app.reelbox.tv.ui.screens.live.LiveController
+import app.reelbox.tv.ui.screens.live.LiveMemory
+import app.reelbox.tv.ui.screens.live.LivePreviewPane
+import app.reelbox.tv.ui.screens.live.NUMBER_TIMEOUT_MS
+import app.reelbox.tv.ui.screens.live.NumberOverlay
+import app.reelbox.tv.ui.screens.live.Pane
+import app.reelbox.tv.ui.screens.live.channelNumbers
+import app.reelbox.tv.ui.screens.live.filterGroup
+import app.reelbox.tv.ui.screens.live.groupCounts
+import app.reelbox.tv.ui.screens.live.groupLabel
+import app.reelbox.tv.ui.screens.live.initialIndexFor
+import app.reelbox.tv.ui.screens.live.liveGroups
+import app.reelbox.tv.ui.screens.live.numbersToChannels
+import app.reelbox.tv.ui.screens.live.rememberMinuteClock
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -61,119 +99,246 @@ import java.util.Date
 private val timeFmt: DateFormat get() = DateFormat.getTimeInstance(DateFormat.SHORT)
 private fun hm(t: Long) = timeFmt.format(Date(t))
 
-@Composable
-private fun rememberNow(): Long {
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) { delay(30_000); value = System.currentTimeMillis() }
-    }
-    return now
-}
-
 // ============================ LIVE TV ============================
 
+/**
+ * TiviMate-style Live TV: groups | channels with a mini guide | preview window + now/next.
+ * Light on purpose for Fire TV Sticks: one preview player, lazy lists with stable keys, guide lookups
+ * by binary search, the clock ticks once a minute, and the big composable reads almost no state
+ * (focus moves only recompose the row that changed and the preview pane).
+ */
 @Composable
 fun LiveTab(vm: AppViewModel) {
-    val lib = Graph.library
-    val p = vm.profile
     val catalog by Graph.catalog.catalog.collectAsState()
     val state by Graph.store.state.collectAsState()
     val guide by Graph.epg.guide.collectAsState()
-    val now = rememberNow()
-    val channels = remember(catalog, p) { lib.live(p) }
+    val p = vm.profile
+    val channels = remember(catalog, p) { Graph.library.live(p) }
     val favs = p?.let { state.profileData[it.id]?.favorites }.orEmpty()
     val showProvider = state.settings.showProviderCategories
+    val groups = remember(channels, showProvider) { liveGroups(channels, showProvider) }
+    val counts = remember(channels, favs, showProvider) { groupCounts(channels, favs, showProvider) }
+    val numbers = remember(channels) { channelNumbers(channels) }
+    val byNumber = remember(channels, numbers) { numbersToChannels(channels, numbers) }
 
-    val groups = remember(channels, showProvider) {
-        val auto = GenreClassifier.LIVE_GROUPS.filter { g -> channels.any { it.genres.firstOrNull() == g } }
-        val provider = if (showProvider) channels.flatMap { it.categories }.distinct().sorted() else emptyList()
-        listOf("Favorites", "All") + auto + provider.map { "› $it" }
+    val ctrl = remember(vm) { LiveController(vm) }
+    val group = ctrl.group.takeIf { it in groups } ?: GROUP_ALL
+    val shown = remember(group, channels, favs) { filterGroup(channels, favs, group) }
+    val clock = rememberMinuteClock()
+    val focusManager = LocalFocusManager.current
+    SideEffect {
+        ctrl.channels = channels
+        ctrl.favs = favs
+        ctrl.shown = shown
+        ctrl.byNumber = byNumber
+        ctrl.moveLeft = { focusManager.moveFocus(FocusDirection.Left) }
     }
-    var group by remember { mutableStateOf("All") }
-    val shown = remember(group, channels, favs) {
-        when {
-            group == "Favorites" -> channels.filter { it.key in favs }
-            group == "All" -> channels
-            group.startsWith("› ") -> group.removePrefix("› ").let { c -> channels.filter { c in it.categories } }
-            else -> channels.filter { it.genres.firstOrNull() == group }
+    // A fresh list position per group, starting near the remembered channel.
+    val listState = key(group) { rememberLazyListState(initialFirstVisibleItemIndex = initialIndexFor(shown, LiveMemory.focusKey)) }
+
+    Box(Modifier.fillMaxSize().onPreviewKeyEvent { ctrl.onKey(it) }) {
+        Row(Modifier.fillMaxSize().padding(top = 18.dp, end = 18.dp)) {
+            GroupsPane(ctrl, groups, counts, group, Modifier.width(150.dp).fillMaxHeight())
+            Spacer(Modifier.width(8.dp))
+            ChannelsPane(
+                ctrl, group, shown, numbers, favs, guide, clock, listState,
+                Modifier.weight(1f).fillMaxHeight(),
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.width(270.dp).fillMaxHeight()) {
+                LivePreviewPane(
+                    ctrl, vm, clock, guide, numbers,
+                    isListScrolling = { listState.isScrollInProgress },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+                if (state.multiView.isNotEmpty()) {
+                    TvButton("⊞  Multi-view (${state.multiView.size})", { vm.push(Screen.MultiView) }, Modifier.padding(vertical = 10.dp))
+                }
+            }
+        }
+        NumberEntry(ctrl)
+    }
+    GroupDwell(ctrl)
+    ctrl.actionsFor?.let { ch ->
+        ChannelActions(vm, ch, onDismiss = {
+            ctrl.actionsFor = null
+            // Put focus back on the channel, or on its neighbour if it just left Favorites
+            // (vm.isFavorite reads the store directly, so it is already up to date here).
+            val list = ctrl.shown
+            val i = list.indexOfFirst { it.key == ch.key }
+            val gone = i < 0 || (ctrl.group == GROUP_FAVORITES && !vm.isFavorite(ch.key))
+            ctrl.pendingFocus = if (!gone) ch.key else (list.getOrNull(i + 1) ?: list.getOrNull(i - 1))?.key
+        }, onWatch = { ctrl.play(ch) })
+    }
+}
+
+/** Resting on a group for a moment shows its channels (TiviMate behaviour) without pressing OK. */
+@Composable
+private fun GroupDwell(ctrl: LiveController) {
+    val g = ctrl.focusedGroup
+    LaunchedEffect(g) {
+        if (g == null) return@LaunchedEffect
+        delay(GROUP_DWELL_MS)
+        ctrl.selectGroup(g, enterList = false)
+    }
+}
+
+/** Typed channel number: overlay, and after a pause jump to that channel (OK plays it at once). */
+@Composable
+private fun BoxScope.NumberEntry(ctrl: LiveController) {
+    val typed = ctrl.typed
+    LaunchedEffect(typed) {
+        if (typed.isEmpty()) return@LaunchedEffect
+        delay(NUMBER_TIMEOUT_MS)
+        ctrl.commitNumber(andPlay = false)
+    }
+    NumberOverlay(
+        typed, typed.toIntOrNull()?.let { ctrl.byNumber[it] },
+        Modifier.align(Alignment.TopCenter).padding(top = 48.dp),
+    )
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun GroupsPane(
+    ctrl: LiveController,
+    groups: List<String>,
+    counts: Map<String, Int>,
+    selected: String,
+    modifier: Modifier,
+) {
+    val registry = remember { FocusRegistry() }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (groups.indexOf(selected) - 3).coerceAtLeast(0))
+    LazyColumn(
+        modifier
+            .onFocusChanged {
+                if (it.hasFocus) ctrl.pane = Pane.GROUPS
+                else {
+                    if (ctrl.pane == Pane.GROUPS) ctrl.pane = Pane.NONE
+                    ctrl.focusedGroup = null
+                }
+            }
+            // Right before the dwell has switched groups: switch now and enter the new group's list.
+            .onPreviewKeyEvent { e ->
+                val fg = ctrl.focusedGroup
+                if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionRight && fg != null && fg != ctrl.group) {
+                    ctrl.selectGroup(fg, enterList = true)
+                    true
+                } else false
+            }
+            // Entering the pane lands on the selected group, not on whatever row is nearest.
+            .focusProperties { enter = { registry[ctrl.group] ?: FocusRequester.Default } }
+            .focusGroup(),
+        state = listState,
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        items(groups, key = { it }) { g ->
+            GroupRow(
+                group = g,
+                count = counts[g] ?: 0,
+                selected = g == selected,
+                registry = registry,
+                onFocused = { ctrl.focusedGroup = it },
+                onClick = { ctrl.selectGroup(it, enterList = true) },
+            )
         }
     }
-    var actionsFor by remember { mutableStateOf<CatalogItem?>(null) }
+}
 
-    Row(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.width(170.dp).fillMaxHeight(), contentPadding = PaddingValues(vertical = 24.dp, horizontal = 10.dp)) {
-            items(groups) { g ->
-                Focusable({ group = g }, Modifier.fillMaxWidth().padding(vertical = 2.dp), focusScale = 1.03f) { f ->
-                    Text(
-                        g, Modifier.fillMaxWidth().background(if (f) Color.White else if (g == group) Color.White.copy(alpha = 0.1f) else Color.Transparent).padding(10.dp),
-                        color = if (f) Color.Black else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (g == group) FontWeight.Bold else FontWeight.Normal,
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun ChannelsPane(
+    ctrl: LiveController,
+    group: String,
+    shown: List<CatalogItem>,
+    numbers: Map<String, Int>,
+    favs: Set<String>,
+    guide: Map<String, List<Programme>>,
+    clock: State<Long>,
+    listState: LazyListState,
+    modifier: Modifier,
+) {
+    val registry = remember { FocusRegistry() }
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                groupLabel(group), Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text("  ${shown.size}", fontSize = 13.sp, color = Color.White.copy(alpha = 0.5f))
+        }
+        Text(
+            "OK watch · hold OK options · 0–9 channel number",
+            Modifier.padding(start = 4.dp, bottom = 6.dp), fontSize = 11.sp, color = Color.White.copy(alpha = 0.35f), maxLines = 1,
+        )
+        if (shown.isEmpty()) {
+            Centered(
+                if (group == GROUP_FAVORITES) "No favourite channels yet.\nHold OK on a channel to add it." else "No channels here",
+            )
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize()
+                    .onFocusChanged {
+                        if (it.hasFocus) ctrl.pane = Pane.CHANNELS
+                        else if (ctrl.pane == Pane.CHANNELS) ctrl.pane = Pane.NONE
+                    }
+                    // Entering the list (Right from groups, Left from the preview) lands on the last channel.
+                    .focusProperties { enter = { ctrl.channelEnter(registry, listState) } }
+                    .focusGroup(),
+                state = listState,
+                contentPadding = PaddingValues(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                items(shown, key = { it.key }, contentType = { 0 }) { ch ->
+                    ChannelRow(
+                        ch = ch,
+                        number = numbers[ch.key],
+                        guide = guide,
+                        clock = clock,
+                        fav = ch.key in favs,
+                        previewing = ctrl.previewKey == ch.key,
+                        registry = registry,
+                        onFocused = { ctrl.onChannelFocused(it) },
+                        onClick = { ctrl.play(it) },
+                        onLongClick = { ctrl.openActions(it) },
                     )
                 }
             }
         }
-        Column(Modifier.weight(1f).fillMaxHeight().padding(top = 24.dp, end = 24.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("$group · ${shown.size}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                TvButton("Multi-view (${state.multiView.size})", { if (state.multiView.isEmpty()) vm.say("Hold OK on channels to add them to multi-view") else vm.push(Screen.MultiView) })
-            }
-            Text("Hold OK on a channel for favorites, multi-view, recording and start-over.", color = Color.White.copy(alpha = 0.45f), fontSize = 12.sp)
-            VSpace(8.dp)
-            if (shown.isEmpty()) Centered(if (group == "Favorites") "No favorite channels yet. Hold OK on a channel to add it." else "No channels here")
-            else LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
-                items(shown, key = { it.key }) { ch ->
-                    ChannelRow(ch, guide[ch.key], now, ch.key in favs, onClick = { vm.playLive(ch, shown) }, onLong = { actionsFor = ch })
-                }
-            }
-        }
     }
-    actionsFor?.let { ch -> ChannelActions(vm, ch, onDismiss = { actionsFor = null }) }
-}
 
-@Composable
-private fun ChannelRow(ch: CatalogItem, progs: List<Programme>?, now: Long, fav: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
-    val cur = progs?.firstOrNull { now in it.start until it.stop }
-    val next = progs?.firstOrNull { it.start >= (cur?.stop ?: now) }
-    Focusable(onClick, Modifier.fillMaxWidth().padding(vertical = 3.dp), onLongClick = onLong, focusScale = 1.01f) { f ->
-        Row(
-            Modifier.fillMaxWidth().background(if (f) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f)).padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(ch.number?.toString() ?: "", Modifier.width(34.dp), color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp)
-            Box(Modifier.size(64.dp, 36.dp).background(Color(0xFF22222A), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
-                if (ch.poster != null) AsyncImage(model = ch.poster, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(4.dp))
-            }
-            Column(Modifier.width(170.dp)) {
-                Text((if (fav) "♥ " else "") + ch.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    app.reelbox.tv.ui.components.QualityBadge(ch.bestQuality)
-                    if (ch.variants.size > 1) Text("${ch.variants.size} sources", fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f))
-                    if (ch.archiveDays > 0) Text("Catch-up ${ch.archiveDays}d", fontSize = 11.sp, color = Color(0xFF6AE08A))
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                if (cur != null) {
-                    Text("${hm(cur.start)}  ${cur.title}", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                    val fr = ((now - cur.start).toFloat() / (cur.stop - cur.start)).coerceIn(0f, 1f)
-                    Box(Modifier.padding(vertical = 4.dp).fillMaxWidth(0.6f).height(3.dp).background(Color.White.copy(alpha = 0.15f))) {
-                        Box(Modifier.fillMaxWidth(fr).height(3.dp).background(MaterialTheme.colorScheme.primary))
-                    }
-                } else Text("No guide data", color = Color.White.copy(alpha = 0.35f), fontSize = 13.sp)
-                if (next != null) Text("${hm(next.start)}  ${next.title}", color = Color.White.copy(alpha = 0.5f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
-            }
+    // Move focus to a channel on request: number jump, group OK, Back from full screen, dialog closed.
+    val pending = ctrl.pendingFocus
+    LaunchedEffect(pending, shown) {
+        val k = pending ?: return@LaunchedEffect
+        val index = shown.indexOfFirst { it.key == k }
+        if (index < 0) { ctrl.pendingFocus = null; return@LaunchedEffect }
+        if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+            listState.scrollToItem((index - 2).coerceAtLeast(0))
         }
+        ctrl.rowFocusKey = null
+        // The row may need a frame or two to be composed and attached; give up quietly after that.
+        repeat(12) {
+            registry[k]?.let { r -> runCatching { r.requestFocus() } }
+            withFrameNanos { }
+            // Pane check too: the menu rail grabs focus when the main screen comes back, after which we win.
+            if (ctrl.rowFocusKey == k && ctrl.pane == Pane.CHANNELS) { ctrl.pendingFocus = null; return@LaunchedEffect }
+        }
+        ctrl.pendingFocus = null
     }
 }
 
 @Composable
-fun ChannelActions(vm: AppViewModel, ch: CatalogItem, onDismiss: () -> Unit) {
+fun ChannelActions(vm: AppViewModel, ch: CatalogItem, onDismiss: () -> Unit, onWatch: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val state by Graph.store.state.collectAsState()
-    val (cur, _) = Graph.epg.nowAndNext(ch.key)
+    val (cur, _) = remember(ch.key) { Graph.epg.nowAndNext(ch.key) }
+    val first = remember { FocusRequester() }
     Dialog(onDismissRequest = onDismiss) {
         Column(Modifier.width(460.dp).background(Color(0xFF1B1B22), RoundedCornerShape(16.dp)).padding(22.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(ch.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             cur?.let { Text("Now: ${it.title} (until ${hm(it.stop)})", color = Color.White.copy(alpha = 0.6f)) }
-            TvButton("▶  Watch", { onDismiss(); vm.playLive(ch) }, primary = true)
+            TvButton("▶  Watch", { onDismiss(); if (onWatch != null) onWatch() else vm.playLive(ch) }, Modifier.focusRequester(first), primary = true)
             if (cur != null && ch.archiveDays > 0) TvButton("⟲  Start this show over", { onDismiss(); vm.playCatchup(ch, cur) })
             TvButton(if (vm.isFavorite(ch.key)) "Remove from favorites" else "♥  Add to favorites", { vm.toggleFavorite(ch.key); onDismiss() })
             val inMv = ch.key in state.multiView
@@ -193,6 +358,10 @@ fun ChannelActions(vm: AppViewModel, ch: CatalogItem, onDismiss: () -> Unit) {
                 }
             }
         }
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            runCatching { first.requestFocus() }
+        }
     }
 }
 
@@ -207,12 +376,12 @@ fun GuideTab(vm: AppViewModel) {
     val catalog by Graph.catalog.catalog.collectAsState()
     val guide by Graph.epg.guide.collectAsState()
     val loading by Graph.epg.loading.collectAsState()
-    val now = rememberNow()
+    val now by rememberMinuteClock()
     val p = vm.profile
     var start by remember { mutableStateOf(now - now % 1_800_000L) }
     val end = start + WINDOW_MIN * 60_000L
     var group by remember { mutableStateOf("All") }
-    var focused by remember { mutableStateOf<Pair<CatalogItem, Programme>?>(null) }
+    val focused = remember { mutableStateOf<Pair<CatalogItem, Programme>?>(null) }
     var recordAsk by remember { mutableStateOf<Pair<CatalogItem, Programme>?>(null) }
     val ctx = LocalContext.current
 
@@ -225,14 +394,7 @@ fun GuideTab(vm: AppViewModel) {
     }
 
     Column(Modifier.fillMaxSize().padding(top = 20.dp)) {
-        // Info about the focused programme
-        Column(Modifier.padding(horizontal = 24.dp).height(92.dp)) {
-            focused?.let { (ch, pr) ->
-                Text(pr.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text("${ch.title} · ${hm(pr.start)}–${hm(pr.stop)}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
-                Text(pr.desc ?: "", color = Color.White.copy(alpha = 0.7f), maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-            }
-        }
+        GuideInfo(focused)
         LazyRow(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item { Chip("◀ Earlier", false, { start -= 3_600_000L }) }
             item { Chip("Now", false, { start = now - now % 1_800_000L }) }
@@ -246,46 +408,18 @@ fun GuideTab(vm: AppViewModel) {
             }
         }
         LazyColumn(contentPadding = PaddingValues(start = 24.dp, bottom = 40.dp)) {
-            items(channels, key = { it.key }) { ch ->
-                Row(Modifier.height(54.dp).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(ch.title, Modifier.width(146.dp).padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.width(4.dp))
-                    var cursor = start
-                    guide[ch.key].orEmpty().filter { it.stop > start && it.start < end }.forEach { pr ->
-                        val s = maxOf(pr.start, start)
-                        val e = minOf(pr.stop, end)
-                        if (s > cursor) Spacer(Modifier.width(MIN_WIDTH * ((s - cursor) / 60_000L).toInt()))
-                        val w = MIN_WIDTH * ((e - s) / 60_000L).toInt().coerceAtLeast(2)
-                        val isNow = now in pr.start until pr.stop
-                        val past = pr.stop <= now
-                        Focusable(
-                            onClick = {
-                                when {
-                                    isNow -> vm.playLive(ch)
-                                    past -> vm.playCatchup(ch, pr)
-                                    else -> recordAsk = ch to pr
-                                }
-                            },
-                            modifier = Modifier.width(w).fillMaxHeight().padding(end = 2.dp),
-                            onFocused = { focused = ch to pr }, focusScale = 1f, shape = RoundedCornerShape(4.dp),
-                        ) { f ->
-                            Box(
-                                Modifier.fillMaxSize().background(
-                                    when {
-                                        f -> Color.White
-                                        isNow -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                        past -> Color.White.copy(alpha = 0.04f)
-                                        else -> Color.White.copy(alpha = 0.09f)
-                                    },
-                                ).padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                Text(pr.title, color = if (f) Color.Black else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-                            }
+            items(channels, key = { it.key }, contentType = { 0 }) { ch ->
+                GuideRow(
+                    ch, guide, start, end, now,
+                    onFocused = { pr -> focused.value = ch to pr },
+                    onClick = { pr ->
+                        when {
+                            now in pr.start until pr.stop -> vm.playLive(ch, channels)
+                            pr.stop <= now -> vm.playCatchup(ch, pr)
+                            else -> recordAsk = ch to pr
                         }
-                        cursor = e
-                    }
-                }
+                    },
+                )
             }
         }
     }
@@ -301,6 +435,69 @@ fun GuideTab(vm: AppViewModel) {
                     recordAsk = null
                 }, primary = true)
                 TvButton("Cancel", { recordAsk = null })
+            }
+        }
+    }
+}
+
+/** Details of the focused programme. Its own scope, so moving through the grid doesn't recompose the grid. */
+@Composable
+private fun GuideInfo(focused: MutableState<Pair<CatalogItem, Programme>?>) {
+    Column(Modifier.padding(horizontal = 24.dp).height(92.dp)) {
+        focused.value?.let { (ch, pr) ->
+            Text(pr.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text("${ch.title} · ${hm(pr.start)}–${hm(pr.stop)}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+            Text(pr.desc ?: "", color = Color.White.copy(alpha = 0.7f), maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+        }
+    }
+}
+
+/** One guide row: only the programmes inside the visible window (binary search, not the full list). */
+@Composable
+private fun GuideRow(
+    ch: CatalogItem,
+    guide: Map<String, List<Programme>>,
+    start: Long,
+    end: Long,
+    now: Long,
+    onFocused: (Programme) -> Unit,
+    onClick: (Programme) -> Unit,
+) {
+    // `guide` is a key only: a new guide map means new programmes.
+    val progs = remember(ch.key, guide, start, end) { Graph.epg.programmesBetween(ch.key, start, end) }
+    Row(Modifier.height(54.dp).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(ch.title, Modifier.width(146.dp).padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(4.dp))
+        var cursor = start
+        progs.forEach { pr ->
+            val s = maxOf(pr.start, start)
+            val e = minOf(pr.stop, end)
+            if (e > cursor) {
+                val from = maxOf(s, cursor)
+                if (from > cursor) Spacer(Modifier.width(MIN_WIDTH * ((from - cursor) / 60_000L).toInt()))
+                val w = MIN_WIDTH * ((e - from) / 60_000L).toInt().coerceAtLeast(2)
+                val isNow = now in pr.start until pr.stop
+                val past = pr.stop <= now
+                Focusable(
+                    onClick = { onClick(pr) },
+                    modifier = Modifier.width(w).fillMaxHeight().padding(end = 2.dp),
+                    onFocused = { onFocused(pr) }, focusScale = 1f, shape = RoundedCornerShape(4.dp),
+                ) { f ->
+                    Box(
+                        Modifier.fillMaxSize().background(
+                            when {
+                                f -> Color.White
+                                isNow -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                past -> Color.White.copy(alpha = 0.04f)
+                                else -> Color.White.copy(alpha = 0.09f)
+                            },
+                        ).padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(pr.title, color = if (f) Color.Black else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                    }
+                }
+                cursor = e
             }
         }
     }

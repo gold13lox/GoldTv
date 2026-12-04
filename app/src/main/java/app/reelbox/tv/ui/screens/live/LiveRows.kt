@@ -33,13 +33,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.data.Programme
 import app.reelbox.tv.ui.components.Focusable
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 
-internal val CHANNEL_ROW_HEIGHT = 60.dp
+internal val CHANNEL_ROW_HEIGHT = 64.dp
 private val Dim = Color.White.copy(alpha = 0.5f)
 private val Faint = Color.White.copy(alpha = 0.35f)
 private val CatchupGreen = Color(0xFF6AE08A)
@@ -83,7 +84,7 @@ internal fun ProgressLine(p: Programme, clock: State<Long>, modifier: Modifier =
 internal fun ChannelRow(
     ch: CatalogItem,
     number: Int?,
-    progs: List<Programme>?,
+    guide: Map<String, List<Programme>>,
     clock: State<Long>,
     fav: Boolean,
     previewing: Boolean,
@@ -93,8 +94,10 @@ internal fun ChannelRow(
     onLongClick: (CatalogItem) -> Unit,
 ) {
     val requester = rememberRegisteredRequester(registry, ch.key)
-    val slot by remember(progs, clock) {
-        derivedStateOf(structuralEqualityPolicy()) { nowNext(progs, clock.value) }
+    // Binary search in the EPG; re-evaluated each minute tick but only recomposes when now/next flips.
+    // `guide` is the key: a new guide map means new programmes.
+    val slot by remember(ch.key, guide, clock) {
+        derivedStateOf(structuralEqualityPolicy()) { Graph.epg.nowAndNext(ch.key, clock.value) }
     }
     val accent = MaterialTheme.colorScheme.primary
     Focusable(

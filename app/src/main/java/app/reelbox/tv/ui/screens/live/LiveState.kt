@@ -14,13 +14,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.media3.common.Player
 import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.data.GenreClassifier
-import app.reelbox.tv.data.Programme
 import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.Screen
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -99,21 +98,6 @@ internal fun rememberMinuteClock(): State<Long> = produceState(System.currentTim
 
 private val timeFormat: DateFormat by lazy { DateFormat.getTimeInstance(DateFormat.SHORT) }
 internal fun timeText(t: Long): String = timeFormat.format(Date(t))
-
-private val NO_PROGRAMMES: Pair<Programme?, Programme?> = Pair(null, null)
-
-/** Now and next programme. [list] is sorted by start (EpgRepo sorts it), so binary search. */
-internal fun nowNext(list: List<Programme>?, at: Long): Pair<Programme?, Programme?> {
-    if (list.isNullOrEmpty()) return NO_PROGRAMMES
-    var lo = 0
-    var hi = list.size
-    while (lo < hi) {
-        val mid = (lo + hi) ushr 1
-        if (list[mid].stop <= at) lo = mid + 1 else hi = mid
-    }
-    val p = list.getOrNull(lo) ?: return NO_PROGRAMMES
-    return if (at >= p.start) Pair(p, list.getOrNull(lo + 1)) else Pair(null, p)
-}
 
 // ---------------- groups & numbers ----------------
 
@@ -196,6 +180,8 @@ private fun isOk(code: Int) =
 internal class LiveController(private val vm: AppViewModel) {
     var group by mutableStateOf(LiveMemory.group)
         private set
+    /** Group under the focus in the groups pane; selected after a short dwell. */
+    var focusedGroup by mutableStateOf<String?>(null)
     /** Channel key the list should move focus to (number jump, group OK, Back from full screen). */
     var pendingFocus by mutableStateOf(LiveMemory.takeRestore())
     var typed by mutableStateOf("")
@@ -205,10 +191,16 @@ internal class LiveController(private val vm: AppViewModel) {
     var focused by mutableStateOf<CatalogItem?>(null)
     /** Channel the preview player is on. */
     var previewKey by mutableStateOf<String?>(null)
+    /** Channel whose preview starts without the dwell delay (number jump, back from full screen). */
+    var instantKey: String? = pendingFocus
     var pane by mutableStateOf(Pane.NONE)
+    /** Last channel row that gained focus (plain field: only checked by the focus-restore loop). */
+    var rowFocusKey: String? = null
 
     /** Set by the preview pane so we can stop it before full screen starts (frees the decoder/connection). */
     var previewPlayer: Player? = null
+    /** Moves focus one pane to the left (set from composition, uses the FocusManager). */
+    var moveLeft: () -> Unit = {}
 
     // Latest data from composition (written in SideEffect).
     var channels: List<CatalogItem> = emptyList()
@@ -217,6 +209,7 @@ internal class LiveController(private val vm: AppViewModel) {
     var byNumber: Map<Int, CatalogItem> = emptyMap()
 
     private var armedKey = -1
+    private var armedWhileTyping = false
 
     fun selectGroup(g: String, enterList: Boolean) {
         if (g != group) {
@@ -231,33 +224,34 @@ internal class LiveController(private val vm: AppViewModel) {
 
     fun onChannelFocused(ch: CatalogItem) {
         focused = ch
+        rowFocusKey = ch.key
         LiveMemory.focusKey = ch.key
     }
 
     fun openActions(ch: CatalogItem) { actionsFor = ch }
 
+    /** Full screen through the normal (VPN-gated) play path; zapping follows the visible list. */
     fun play(ch: CatalogItem) {
         val zap = if (shown.any { it.key == ch.key }) shown else channels
-        LiveMemory.onPlay(ch.key)
-        runCatching { previewPlayer?.stop() }
         vm.playLive(ch, zap)
+        if (vm.current is Screen.Player) {
+            LiveMemory.onPlay(ch.key)
+            runCatching { previewPlayer?.stop() }
+        }
     }
 
-    fun previousChannel(): CatalogItem? {
-        val k = LiveMemory.previous ?: return null
-        return channels.firstOrNull { it.key == k }
-    }
-
-    fun recall() {
-        val ch = previousChannel()
+    private fun recall() {
+        val k = LiveMemory.previous
+        val ch = if (k == null) null else channels.firstOrNull { it.key == k }
         if (ch == null) vm.say("No previous channel yet") else play(ch)
     }
 
-    fun typeDigit(d: Int) {
+    private fun typeDigit(d: Int) {
         if (typed.isEmpty() && d == 0) { recall(); return }
         if (typed.length < 5) typed += d.toString()
     }
 
+    /** Typed number: jump the list (and the preview) to it, or play it full screen. */
     fun commitNumber(andPlay: Boolean) {
         val n = typed.toIntOrNull()
         typed = ""
@@ -268,6 +262,7 @@ internal class LiveController(private val vm: AppViewModel) {
         if (shown.none { it.key == ch.key }) selectGroup(GROUP_ALL, enterList = false)
         focused = ch
         LiveMemory.focusKey = ch.key
+        instantKey = ch.key
         pendingFocus = ch.key
     }
 
@@ -281,13 +276,13 @@ internal class LiveController(private val vm: AppViewModel) {
     /**
      * Remote keys for the whole Live screen (preview pass, before rows see them):
      * digits = jump to channel number, 0 / LAST_CHANNEL = previous channel,
-     * OK while typing = play that number now, Back while typing = erase, Menu = channel options.
+     * OK while typing = play that number now, Back while typing = erase, Menu = channel options,
+     * Back otherwise = one pane to the left (channels → groups → menu).
      * Actions fire on key-up and the matching key-down is swallowed, so nothing leaks to the row
      * underneath or to the player screen that may replace us.
      */
     fun onKey(e: KeyEvent): Boolean {
-        val ne = e.nativeKeyEvent
-        val code = ne.keyCode
+        val code = e.nativeKeyEvent.keyCode
         val down = e.type == KeyEventType.KeyDown
         val up = e.type == KeyEventType.KeyUp
 
@@ -301,11 +296,13 @@ internal class LiveController(private val vm: AppViewModel) {
             return true
         }
         if (down) {
-            if (armedKey == code) return true
-            val wants = (isOk(code) && typed.isNotEmpty()) ||
-                ((code == AndroidKeyEvent.KEYCODE_BACK || code == AndroidKeyEvent.KEYCODE_DEL) && typed.isNotEmpty()) ||
+            if (armedKey == code) return true // auto-repeat of a key we own
+            val typing = typed.isNotEmpty()
+            val wants = (isOk(code) && typing) ||
+                (code == AndroidKeyEvent.KEYCODE_DEL && typing) ||
+                (code == AndroidKeyEvent.KEYCODE_BACK && (typing || pane != Pane.NONE)) ||
                 (code == AndroidKeyEvent.KEYCODE_MENU && pane == Pane.CHANNELS && focused != null)
-            if (wants) { armedKey = code; return true }
+            if (wants) { armedKey = code; armedWhileTyping = typing; return true }
             return false
         }
         if (up && armedKey == code) {
@@ -313,7 +310,8 @@ internal class LiveController(private val vm: AppViewModel) {
             when {
                 isOk(code) -> commitNumber(andPlay = true)
                 code == AndroidKeyEvent.KEYCODE_MENU -> focused?.let { actionsFor = it }
-                else -> typed = typed.dropLast(1)
+                armedWhileTyping -> typed = typed.dropLast(1)
+                code == AndroidKeyEvent.KEYCODE_BACK -> moveLeft()
             }
             return true
         }
