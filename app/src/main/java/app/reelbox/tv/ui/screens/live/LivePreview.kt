@@ -1,0 +1,272 @@
+package app.reelbox.tv.ui.screens.live
+
+import android.view.ViewGroup
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import app.reelbox.tv.Graph
+import app.reelbox.tv.data.CatalogItem
+import app.reelbox.tv.data.Programme
+import app.reelbox.tv.player.PlayerFactory
+import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.components.QualityBadge
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+
+private enum class PreviewStatus { IDLE, LOADING, PLAYING, ERROR }
+
+/** What the preview is playing: all sources of one channel, best first. */
+private class PreviewTarget(val key: String, val urls: List<String>) {
+    var index = 0
+    var reconnects = 0
+}
+
+/**
+ * TiviMate-style preview window + programme details for the focused channel.
+ *
+ * One ExoPlayer for the lifetime of the Live tab, reused for every channel (setMediaItem + prepare).
+ * A stream only starts after focus has rested [PREVIEW_DWELL_MS] and the list has stopped scrolling,
+ * so holding Down doesn't open dozens of connections. It starts muted and gets sound once the picture
+ * is up. Stopped when the app goes to the background, released when the tab leaves composition
+ * (which includes going full screen: the player screen replaces the main screen).
+ */
+@OptIn(UnstableApi::class)
+@Composable
+internal fun LivePreviewPane(
+    ctrl: LiveController,
+    vm: AppViewModel,
+    clock: State<Long>,
+    guide: Map<String, List<Programme>>,
+    numbers: Map<String, Int>,
+    isListScrolling: () -> Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val ctx = LocalContext.current
+    val exo = remember {
+        // Preview wants a small buffer and no display-mode switching. If PlayerFactory honours these
+        // settings it uses them; otherwise they are simply ignored.
+        val s = Graph.store.state.value.settings
+        PlayerFactory.build(ctx, s.copy(bufferPreset = "low", frameRateMatching = false)).apply { volume = 0f }
+    }
+    var status by remember { mutableStateOf(PreviewStatus.IDLE) }
+    val target = remember { arrayOfNulls<PreviewTarget>(1) }
+
+    fun startUrl(t: PreviewTarget) {
+        exo.setMediaItem(PlayerFactory.mediaItem(t.urls[t.index]))
+        exo.prepare()
+        exo.playWhenReady = true
+        status = PreviewStatus.LOADING
+    }
+
+    fun start(ch: CatalogItem) {
+        val t = PreviewTarget(ch.key, vm.ordered(ch.variants).map { it.url })
+        target[0] = t
+        ctrl.previewKey = ch.key
+        exo.volume = 0f
+        if (t.urls.isEmpty()) {
+            exo.stop()
+            status = PreviewStatus.ERROR
+            return
+        }
+        startUrl(t)
+    }
+
+    DisposableEffect(exo) {
+        ctrl.previewPlayer = exo
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> status = PreviewStatus.PLAYING
+                    Player.STATE_BUFFERING -> if (status != PreviewStatus.PLAYING) status = PreviewStatus.LOADING
+                    Player.STATE_ENDED -> {
+                        // Live streams "end" when the provider drops the connection: reconnect a few times.
+                        val t = target[0]
+                        if (t != null && t.reconnects < 3) { t.reconnects++; startUrl(t) } else status = PreviewStatus.IDLE
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val t = target[0]
+                if (t != null && t.index + 1 < t.urls.size) {
+                    t.index++
+                    startUrl(t)
+                } else {
+                    status = PreviewStatus.ERROR
+                }
+            }
+        }
+        exo.addListener(listener)
+        onDispose {
+            exo.removeListener(listener)
+            if (ctrl.previewPlayer === exo) ctrl.previewPlayer = null
+            exo.release()
+        }
+    }
+
+    // Pause (stop, it's live) when the app leaves the screen; restart at the live edge when it's back.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, exo) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    exo.stop()
+                    status = PreviewStatus.IDLE
+                }
+                Lifecycle.Event.ON_START -> {
+                    val t = target[0]
+                    if (t != null && t.urls.isNotEmpty() && exo.playbackState == Player.STATE_IDLE) {
+                        exo.volume = 0f
+                        startUrl(t)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Follow the focused channel: dwell → wait for scrolling to settle → play muted → unmute when ready.
+    val scrolling = rememberUpdatedState(isListScrolling)
+    val focused = ctrl.focused
+    LaunchedEffect(focused?.key) {
+        val ch = focused ?: return@LaunchedEffect
+        val alreadyOn = ch.key == ctrl.previewKey && status != PreviewStatus.ERROR && exo.playbackState != Player.STATE_IDLE
+        if (!alreadyOn) {
+            delay(PREVIEW_DWELL_MS)
+            snapshotFlow { scrolling.value() }.first { !it }
+            start(ch)
+        }
+        snapshotFlow { status }.first { it == PreviewStatus.PLAYING }
+        delay(UNMUTE_AFTER_MS)
+        exo.volume = 1f
+    }
+
+    Column(modifier) {
+        // Clock, top right (TiviMate shows it there too).
+        Text(
+            timeText(clock.value), Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.End,
+        )
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+            AndroidView(
+                factory = { c ->
+                    PlayerView(c).apply {
+                        player = exo
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                        setKeepContentOnPlayerReset(true)
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        keepScreenOn = true
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            val overlay = when {
+                status == PreviewStatus.ERROR -> "Preview unavailable"
+                ctrl.previewKey == null -> if (focused == null) "Preview" else "…"
+                else -> null
+            }
+            if (overlay != null) {
+                Text(overlay, Modifier.align(Alignment.Center), color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp)
+            }
+        }
+        ProgrammeDetails(focused, clock, guide, numbers)
+    }
+}
+
+@Composable
+private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<String, List<Programme>>, numbers: Map<String, Int>) {
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (ch == null) {
+            Text("Move to a channel to preview it.", color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp)
+            return@Column
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChannelLogo(ch.poster, Modifier.width(56.dp).height(32.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    listOfNotNull(numbers[ch.key]?.toString(), ch.title).joinToString("  "),
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    QualityBadge(ch.bestQuality)
+                    if (ch.archiveDays > 0) Text("Catch-up ${ch.archiveDays}d", fontSize = 11.sp, color = Color(0xFF6AE08A))
+                    if (ch.variants.size > 1) Text("${ch.variants.size} sources", fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f))
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        val now = clock.value
+        val (cur, next) = nowNext(guide[ch.key], now)
+        if (cur != null) {
+            Text(cur.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val left = ((cur.stop - now) / 60_000L).coerceAtLeast(0L)
+            Text(
+                "${timeText(cur.start)} – ${timeText(cur.stop)}  ·  $left min left",
+                color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1,
+            )
+            ProgressLine(cur, clock, Modifier.padding(vertical = 3.dp).fillMaxWidth().height(3.dp))
+            val desc = cur.desc
+            if (!desc.isNullOrBlank()) {
+                Text(desc, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            Text("No programme information", color = Color.White.copy(alpha = 0.4f), fontSize = 13.sp)
+        }
+        if (next != null) {
+            Text(
+                "Next  ${timeText(next.start)}  ${next.title}", color = Color.White.copy(alpha = 0.55f),
+                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
