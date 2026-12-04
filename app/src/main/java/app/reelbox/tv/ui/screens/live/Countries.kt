@@ -94,30 +94,56 @@ internal object Countries {
     @Synchronized
     fun index(channels: List<CatalogItem>): Map<String, Place> {
         if (channels === lastList) return lastIndex
-        // Every channel gets a country (or "Other") and a clear type (News, Sports, Reality…).
-        val m = HashMap<String, Place>(channels.size * 2)
+        // Reuse the whole-playlist index built in the background at startup when it covers these channels
+        // (any filtered or re-sorted list of the same playlist), so opening Live TV is instant.
+        val global = places
+        val m: Map<String, Place> = if (global.isNotEmpty() && channels.all { it.key in global }) global else build(channels)
         val order = LinkedHashSet<String>()
+        var other = false
         for (c in channels) {
-            val raw = placeOf(c)
-            val type = ChannelTypes.classify(raw?.sub.orEmpty(), c.title, c.genres.firstOrNull())
-            m[c.key] = Place(raw?.country ?: OTHER, type)
-            if (raw != null) order += raw.country
+            val p = m[c.key] ?: continue
+            if (p.country == OTHER) other = true else order += p.country
         }
         lastList = channels
         lastIndex = m
         lastOrder = PINNED.filter { it in order } + order.filter { it !in PINNED }
+        lastHasOther = other
         return m
+    }
+
+    // Every channel gets a country (or "Other") and a clear type (News, Sports, Reality…).
+    private fun build(channels: List<CatalogItem>): Map<String, Place> {
+        val m = HashMap<String, Place>(channels.size * 2)
+        for (c in channels) {
+            val raw = placeOf(c)
+            val type = ChannelTypes.classify(raw?.sub.orEmpty(), c.title, c.genres.firstOrNull())
+            m[c.key] = Place(raw?.country ?: OTHER, type)
+        }
+        return m
+    }
+
+    @Volatile private var places: Map<String, Place> = emptyMap()
+    private var placesFor: List<CatalogItem>? = null
+    private var lastHasOther = false
+
+    /** Sort the whole playlist once in the background (called when a playlist finishes loading). */
+    fun warm(all: List<CatalogItem>) {
+        if (all === placesFor || all.isEmpty()) return
+        val m = build(all)
+        synchronized(this) {
+            places = m
+            placesFor = all
+        }
     }
 
     /** Countries in display order: Canada and the US first, then the provider's order. */
     @Synchronized
     fun countries(channels: List<CatalogItem>): List<String> {
-        val idx = index(channels)
-        val hasOther = idx.values.any { it.country == OTHER }
-        return lastOrder + if (hasOther && lastOrder.isNotEmpty()) listOf(OTHER) else emptyList()
+        index(channels)
+        return lastOrder + if (lastHasOther && lastOrder.isNotEmpty()) listOf(OTHER) else emptyList()
     }
 
-    /** Channel types inside one country (News, Sports, Reality…), in a fixed, familiar order. */
+    /** Channel types inside one country (News, Sports, Reality…), A–Z with "Other" last. */
     fun subs(channels: List<CatalogItem>, country: String): List<String> {
         val idx = index(channels)
         val present = HashSet<String>()
@@ -125,6 +151,6 @@ internal object Countries {
             val p = idx[c.key] ?: continue
             if (p.country == country) present += p.sub
         }
-        return ChannelTypes.ORDER.filter { it in present }
+        return present.filter { it != "Other" }.sortedBy { it.lowercase() } + if ("Other" in present) listOf("Other") else emptyList()
     }
 }

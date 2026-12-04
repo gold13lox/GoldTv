@@ -111,6 +111,7 @@ private const val SUB_PREFIX = "◦ "
 private const val SUB_SEP = " › "
 
 internal fun countryGroup(country: String) = COUNTRY_PREFIX + country
+internal fun isCountryGroup(g: String) = g.startsWith(COUNTRY_PREFIX)
 internal fun countryOf(group: String): String? = when {
     group.startsWith(COUNTRY_PREFIX) -> group.removePrefix(COUNTRY_PREFIX)
     group.startsWith(SUB_PREFIX) -> group.removePrefix(SUB_PREFIX).substringBefore(SUB_SEP)
@@ -293,6 +294,21 @@ internal class LiveController(private val vm: AppViewModel) {
 
     /** Channels hidden from lists right now (offline, setting on, "show hidden" off). */
     fun hiddenNow(): Set<String> = if (hideDead && !showHidden) Graph.health.dead.value else emptySet()
+
+    /** Country opened with OK in the groups list (its News/Sports/… sections show underneath). */
+    var expandedCountry by mutableStateOf(countryOf(LiveMemory.group))
+
+    /** OK on a country: open it (show its sections) or close it again. */
+    fun toggleCountry(g: String) {
+        val c = countryOf(g) ?: return
+        if (expandedCountry == c) {
+            expandedCountry = null
+            selectGroup(countryGroup(c), enterList = false)
+        } else {
+            expandedCountry = c
+            selectGroup(g, enterList = false)
+        }
+    }
 
     fun selectGroup(g: String, enterList: Boolean) {
         if (g != group) {

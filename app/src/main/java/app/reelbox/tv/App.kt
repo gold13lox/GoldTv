@@ -1,5 +1,6 @@
 package app.reelbox.tv
 
+import kotlinx.coroutines.launch
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -38,6 +39,13 @@ class App : Application(), ImageLoaderFactory {
         }
         app.reelbox.tv.net.NetworkMonitor.start(this)
         app.reelbox.tv.data.Updater.start(this)
+        // Sort live channels into countries/types in the background whenever a playlist loads,
+        // so Live TV opens straight into the country view.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
+            Graph.catalog.catalog.collect { c ->
+                runCatching { app.reelbox.tv.ui.screens.live.Countries.warm(c.live) }
+            }
+        }
         app.reelbox.tv.data.CrashReports.uploadPending()
         app.reelbox.tv.data.PhoneRemoteServer.install(this)
         app.reelbox.tv.data.trakt.TraktSync.start(this)

@@ -98,6 +98,7 @@ import app.reelbox.tv.ui.screens.live.Pane
 import app.reelbox.tv.ui.screens.live.applyHidden
 import app.reelbox.tv.ui.screens.live.channelNumbers
 import app.reelbox.tv.ui.screens.live.filterGroup
+import app.reelbox.tv.ui.screens.live.isCountryGroup
 import app.reelbox.tv.ui.screens.live.hasCountries
 import app.reelbox.tv.ui.screens.live.countryOf
 import app.reelbox.tv.ui.screens.live.groupCounts
@@ -144,14 +145,19 @@ fun LiveTab(vm: AppViewModel) {
     val byCountryWanted = state.settings.liveGroupMode != "type"
     // Sorting thousands of channels into countries/types is too slow for the main thread on a Fire Stick
     // (it froze and crashed the app). Do it in the background; until it's ready, show the News/Sports groups.
-    val sortedList by produceState<List<CatalogItem>?>(null, channels) {
-        value = withContext(Dispatchers.Default) { if (runCatching { hasCountries(channels) }.getOrDefault(false)) channels else null }
+    val sorted by produceState<Pair<List<CatalogItem>, Boolean>?>(null, channels) {
+        value = withContext(Dispatchers.Default) { channels to runCatching { hasCountries(channels) }.getOrDefault(false) }
     }
     // Only true once *this* channel list has been sorted (never sorts on the main thread after a playlist refresh).
-    val countriesFound = sortedList === channels
+    val sortReady = sorted?.first === channels
+    val countriesFound = sortReady && sorted?.second == true
+    val sortingCountries = byCountryWanted && !sortReady
     val byCountry = byCountryWanted && countriesFound
-    val expanded = if (byCountry) countryOf(ctrl.group) else null
-    val groups = remember(channels, showProvider, byCountry, expanded) { liveGroups(channels, showProvider, byCountry, expanded) }
+    val expanded = if (byCountry) ctrl.expandedCountry else null
+    val groups = remember(channels, showProvider, byCountry, expanded, sortingCountries) {
+        // While countries are still being worked out, show just Favorites / All rather than flashing the type list.
+        if (sortingCountries) listOf(GROUP_FAVORITES, GROUP_ALL) else liveGroups(channels, showProvider, byCountry, expanded)
+    }
     val counts = remember(channels, favs, showProvider, byCountry, expanded) { groupCounts(channels, favs, showProvider, byCountry, expanded) }
     val numbers = remember(channels) { channelNumbers(channels) }
     val byNumber = remember(channels, numbers) { numbersToChannels(channels, numbers) }
@@ -189,7 +195,11 @@ fun LiveTab(vm: AppViewModel) {
             GroupsPane(
                 ctrl, groups, counts, group,
                 Modifier.width(150.dp).fillMaxHeight().background(GoldTokens.Panel.copy(alpha = 0.88f), GoldTokens.ShapeM),
-                modeLabel = if (countriesFound) (if (byCountry) "⇄  By type" else "⇄  By country") else null,
+                modeLabel = when {
+                    sortingCountries -> "Sorting by country…"
+                    countriesFound -> if (byCountry) "⇄  By type" else "⇄  By country"
+                    else -> null
+                },
                 orderLabel = when (order) { "number" -> "⇅  Order: Number"; "az" -> "⇅  Order: A–Z"; else -> "⇅  Order: Provider" },
                 onToggleOrder = {
                     val next = when (order) { "provider" -> "number"; "number" -> "az"; else -> "provider" }
@@ -333,7 +343,7 @@ private fun GroupsPane(
                 selected = g == selected,
                 registry = registry,
                 onFocused = { ctrl.focusedGroup = it },
-                onClick = { ctrl.selectGroup(it, enterList = true) },
+                onClick = { if (isCountryGroup(it)) ctrl.toggleCountry(it) else ctrl.selectGroup(it, enterList = true) },
                 onLongClick = { ctrl.groupActionsFor = it },
             )
         }
