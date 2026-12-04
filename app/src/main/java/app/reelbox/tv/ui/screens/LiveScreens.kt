@@ -27,6 +27,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -131,7 +134,13 @@ fun LiveTab(vm: AppViewModel) {
     // TiviMate-style: groups by country (Canada, United States, UK…); the selected country opens up
     // to show its own categories underneath. Falls back to News/Sports/… if the playlist has no countries.
     val byCountryWanted = state.settings.liveGroupMode != "type"
-    val countriesFound = remember(channels) { hasCountries(channels) }
+    // Sorting thousands of channels into countries/types is too slow for the main thread on a Fire Stick
+    // (it froze and crashed the app). Do it in the background; until it's ready, show the News/Sports groups.
+    val sortedList by produceState<List<CatalogItem>?>(null, channels) {
+        value = withContext(Dispatchers.Default) { if (runCatching { hasCountries(channels) }.getOrDefault(false)) channels else null }
+    }
+    // Only true once *this* channel list has been sorted (never sorts on the main thread after a playlist refresh).
+    val countriesFound = sortedList === channels
     val byCountry = byCountryWanted && countriesFound
     val expanded = if (byCountry) countryOf(ctrl.group) else null
     val groups = remember(channels, showProvider, byCountry, expanded) { liveGroups(channels, showProvider, byCountry, expanded) }

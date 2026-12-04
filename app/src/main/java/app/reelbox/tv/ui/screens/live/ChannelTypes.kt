@@ -55,10 +55,12 @@ internal object ChannelTypes {
         re("abc|cbs|nbc|fox|pbs|cw|the cw|mynetwork|ion|telemundo|univision|cbc|ctv|ctv2|global|citytv|city|cityt|omni|chch|cpac|tvo|knowledge|tele-quebec|tva|noovo|radio-canada|ici|bbc|itv|channel 4|channel 5|rte|virgin media|tg4") to "Networks & Locals",
     )
 
+    private val punct = Regex("""[|:\[\]()]+""")
+    private val spaces = Regex("""\s+""")
     private fun norm(s: String) = s.lowercase()
         .replace('_', ' ')
-        .replace(Regex("""[|:\[\]()]+"""), " ")
-        .replace(Regex("""\s+"""), " ")
+        .replace(punct, " ")
+        .replace(spaces, " ")
         .trim()
 
     /**
