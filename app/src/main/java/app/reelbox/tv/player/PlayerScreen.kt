@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,10 +15,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,9 +35,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +56,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
 import app.reelbox.tv.Graph
 import app.reelbox.tv.MainActivity
@@ -61,7 +68,9 @@ import app.reelbox.tv.data.WatchEntry
 import app.reelbox.tv.net.NetworkMonitor
 import app.reelbox.tv.net.VpnGate
 import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.PlayRequest
+import app.reelbox.tv.ui.TabularNumbers
 import app.reelbox.tv.ui.components.Focusable
 import app.reelbox.tv.ui.components.VSpace
 import kotlinx.coroutines.Dispatchers
@@ -624,6 +633,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         }
     }
 
+    val accentArgb = MaterialTheme.colorScheme.primary.toArgb()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { c ->
@@ -634,6 +644,13 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                     setShowNextButton(false)
                     setShowPreviousButton(false)
                     setShowSubtitleButton(true)
+                    // Seek bar in the accent colour (styling only; the bar itself is Media3's own).
+                    (findViewById<View>(androidx.media3.ui.R.id.exo_progress) as? DefaultTimeBar)?.apply {
+                        setPlayedColor(accentArgb)
+                        setScrubberColor(accentArgb)
+                        setBufferedColor(0x66FFE9C2)
+                        setUnplayedColor(0x33FFFFFF)
+                    }
                     // Keep the last picture during a reconnect instead of flashing black, with a spinner on top.
                     setKeepContentOnPlayerReset(true)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
@@ -649,9 +666,11 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
 
         // Title strip with the controls
         if (controllerVisible) {
+            // Soft dark veil at the top so the title reads over any picture.
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(170.dp).background(TopVeil))
             Column(Modifier.align(Alignment.TopStart).padding(36.dp)) {
-                Text(req.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                req.subtitle?.let { Text(it, color = Color.White.copy(alpha = 0.75f)) }
+                Text(req.title, style = MaterialTheme.typography.headlineMedium, color = GoldTokens.TextHi)
+                req.subtitle?.let { Text(it, color = GoldTokens.TextHi.copy(alpha = 0.78f)) }
                 val v = req.variants.getOrNull(variantIndex)
                 Text(
                     listOfNotNull(
@@ -659,7 +678,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                         "☰ / ▲ options", if (catchupChannel() != null) "⏪ / hold ◀ catch-up" else null,
                     )
                         .joinToString("  ·  "),
-                    color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp,
+                    color = GoldTokens.TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }
@@ -670,30 +689,30 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
 
         banner?.let {
             Text(
-                it, Modifier.align(Alignment.TopCenter).padding(top = 32.dp).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(10.dp)).padding(horizontal = 20.dp, vertical = 10.dp),
-                fontWeight = FontWeight.SemiBold,
+                it, Modifier.align(Alignment.TopCenter).padding(top = 32.dp).osdCard(GoldTokens.ShapeM).padding(horizontal = 20.dp, vertical = 10.dp),
+                fontWeight = FontWeight.SemiBold, color = GoldTokens.TextHi,
             )
         }
 
         if (vpnBlocked) {
             Text(
                 VpnGate.BLOCKED_MESSAGE,
-                Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(12.dp)).padding(24.dp),
-                fontWeight = FontWeight.SemiBold,
+                Modifier.align(Alignment.Center).osdCard(GoldTokens.ShapeL).padding(24.dp),
+                fontWeight = FontWeight.SemiBold, color = GoldTokens.TextHi,
             )
         } else if (waitingForNet && errorText == null) {
             Text(
                 "Waiting for connection…  playback resumes by itself",
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp)
-                    .background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(10.dp)).padding(horizontal = 20.dp, vertical = 10.dp),
-                fontWeight = FontWeight.SemiBold,
+                    .osdCard(GoldTokens.ShapeM).padding(horizontal = 20.dp, vertical = 10.dp),
+                fontWeight = FontWeight.SemiBold, color = GoldTokens.TextHi,
             )
         } else if (healing && errorText == null && !controllerVisible) {
             Text(
                 "Reconnecting…",
                 Modifier.align(Alignment.BottomStart).padding(36.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
-                color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
+                    .background(GoldTokens.GlassLight, GoldTokens.ShapeS).padding(horizontal = 12.dp, vertical = 6.dp),
+                color = GoldTokens.TextDim, fontSize = 12.sp,
             )
         }
 
@@ -705,17 +724,17 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             val ep = req.episodes.getOrNull(req.episodeIndex + 1)
             Column(
                 Modifier.align(Alignment.BottomEnd).padding(48.dp).width(380.dp)
-                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(14.dp)).padding(18.dp),
+                    .osdCard(GoldTokens.ShapeL).padding(18.dp),
             ) {
                 Text("Next episode in $n", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                ep?.let { Text("S${it.season} · E${it.number}  ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                ep?.let { Text("S${it.season} · E${it.number}  ${it.title}", color = GoldTokens.TextHi, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 VSpace(6.dp)
-                Text("OK = play now   ·   Back = keep watching", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                Text("OK = play now   ·   Back = keep watching", color = GoldTokens.TextDim, fontSize = 12.sp)
             }
         }
 
         errorText?.takeIf { !vpnBlocked }?.let {
-            Text(it, Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(12.dp)).padding(24.dp), color = Color(0xFFFF8A80))
+            Text(it, Modifier.align(Alignment.Center).osdCard(GoldTokens.ShapeL).padding(24.dp), color = Color(0xFFFF8A80))
         }
 
         if (panelOpen) {
@@ -777,11 +796,19 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     }
 }
 
+/** Dark veil behind the title strip at the top of the picture. */
+private val TopVeil = Brush.verticalGradient(listOf(Color(0xB3000000), Color(0x4D000000), Color.Transparent))
+
+/** Translucent warm-black card used for every message drawn over the video. */
+private fun Modifier.osdCard(shape: Shape): Modifier =
+    background(GoldTokens.Glass, shape).border(1.dp, GoldTokens.Line, shape)
+
 @Composable
 private fun Pill(text: String, modifier: Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
     Text(
-        text, modifier.background(Color.White, RoundedCornerShape(50)).padding(horizontal = 22.dp, vertical = 12.dp),
-        color = Color.Black, fontWeight = FontWeight.Bold,
+        text, modifier.background(GoldTokens.accentBrush(accent), GoldTokens.Pill).padding(horizontal = 22.dp, vertical = 12.dp),
+        color = GoldTokens.onAccent(accent), fontWeight = FontWeight.Bold,
     )
 }
 
@@ -812,14 +839,25 @@ private fun OptionsPanel(
     var first = true
     fun firstMod(): Modifier = if (first) { first = false; Modifier.focusRequester(focus) } else Modifier
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f))) {
+    // The picture stays visible on the left; it darkens towards the panel on the right.
+    Box(Modifier.fillMaxSize().background(PanelScrim)) {
         Column(
             Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(440.dp)
-                .background(Color(0xF015151B)).verticalScroll(rememberScrollState()).padding(24.dp),
+                .background(GoldTokens.Glass)
+                .drawBehind { drawRect(GoldTokens.LineStrong, size = Size(1.dp.toPx(), size.height)) }
+                .verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(req.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (duration > 0) Text("${fmt(position)} / ${fmt(duration)}", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+            Text(
+                req.title, style = MaterialTheme.typography.titleLarge, color = GoldTokens.TextHi,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (duration > 0) {
+                Text(
+                    "${fmt(position)} / ${fmt(duration)}", color = MaterialTheme.colorScheme.primary,
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = TabularNumbers,
+                )
+            }
 
             if (audio.isNotEmpty()) {
                 Header("Audio")
@@ -883,7 +921,7 @@ private fun OptionsPanel(
                 }
             } else if (req.showKey != null && req.episodeIndex >= 0) {
                 Header("Skip intro & credits (saved for this show)")
-                Text("Mark them once; every episode of this show will use them.", color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+                Text("Mark them once; every episode of this show will use them.", color = GoldTokens.TextDim, fontSize = 12.sp)
                 Option("Intro starts here (${fmt(position)})", false, Modifier) { onMark("introStart") }
                 Option("Intro ends here (${fmt(position)})", false, Modifier) { onMark("introEnd") }
                 Option("Credits start here (${fmt(position)})", false, Modifier) { onMark("credits") }
@@ -905,20 +943,39 @@ private fun currentPref(vm: AppViewModel, req: PlayRequest): TrackPref {
     return req.showKey?.let { Graph.store.data(pid).trackPrefs[it] } ?: TrackPref()
 }
 
+/** Fades the video towards the options panel on the right. */
+private val PanelScrim = Brush.horizontalGradient(listOf(Color(0x26000000), Color(0x8C000000)))
+
 @Composable
 private fun Header(text: String) {
-    Text(text, Modifier.padding(top = 14.dp, bottom = 2.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    Text(
+        text, Modifier.padding(top = 16.dp, bottom = 2.dp, start = 2.dp),
+        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, letterSpacing = 0.3.sp,
+    )
 }
 
 @Composable
 private fun Option(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Focusable(onClick, modifier.fillMaxWidth(), focusScale = 1.02f, shape = RoundedCornerShape(8.dp)) { f ->
+    Focusable(onClick, modifier.fillMaxWidth(), focusScale = 1.02f, shape = GoldTokens.ShapeS) { f ->
+        val accent = MaterialTheme.colorScheme.primary
         Row(
-            Modifier.fillMaxWidth().background(if (f) Color.White else if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent).padding(12.dp),
+            Modifier.fillMaxWidth()
+                .background(
+                    when {
+                        f -> GoldTokens.focusFill(accent)
+                        selected -> Color.White.copy(alpha = 0.06f)
+                        else -> Color.Transparent
+                    },
+                )
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(if (selected) "✓  " else "    ", color = if (f) Color.Black else MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-            Text(label, color = if (f) Color.Black else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (selected) "✓  " else "    ", color = accent, fontWeight = FontWeight.Bold)
+            Text(
+                label, color = if (f || selected) GoldTokens.TextHi else GoldTokens.TextDim,
+                fontWeight = if (f) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

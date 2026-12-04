@@ -55,6 +55,7 @@ import app.reelbox.tv.data.Library
 import app.reelbox.tv.data.PersonDetails
 import app.reelbox.tv.data.PersonRef
 import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.PlayRequest
 import app.reelbox.tv.ui.Screen
 import app.reelbox.tv.ui.components.Backdrop
@@ -158,14 +159,14 @@ fun PeopleRow(vm: AppViewModel, people: List<PersonRef>) {
 @Composable
 private fun SourcesDialog(item: CatalogItem, onDismiss: () -> Unit, onPick: (app.reelbox.tv.data.StreamVariant) -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(560.dp).background(Color(0xFF1B1B22), RoundedCornerShape(16.dp)).padding(20.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.width(560.dp).background(GoldTokens.Elevated, GoldTokens.ShapeL).padding(20.dp).verticalScroll(rememberScrollState())) {
             Text("Choose a source", style = MaterialTheme.typography.titleLarge)
             VSpace(10.dp)
             item.variants.forEach { v ->
                 Focusable({ onPick(v) }, Modifier.fillMaxWidth().padding(vertical = 4.dp), focusScale = 1.02f) { f ->
-                    Column(Modifier.fillMaxWidth().background(if (f) Color.White else Color.White.copy(alpha = 0.06f)).padding(12.dp)) {
-                        Text((v.quality.label.ifEmpty { "Unknown quality" }), fontWeight = FontWeight.Bold, color = if (f) Color.Black else Color.White)
-                        Text(v.rawName + if (v.category.isNotEmpty()) "  ·  ${v.category}" else "", fontSize = 12.sp, color = if (f) Color.DarkGray else Color.White.copy(alpha = 0.6f), maxLines = 1)
+                    Column(Modifier.fillMaxWidth().background(if (f) GoldTokens.focusFill(MaterialTheme.colorScheme.primary) else Color.White.copy(alpha = 0.06f)).padding(12.dp)) {
+                        Text((v.quality.label.ifEmpty { "Unknown quality" }), fontWeight = FontWeight.Bold, color = GoldTokens.TextHi)
+                        Text(v.rawName + if (v.category.isNotEmpty()) "  ·  ${v.category}" else "", fontSize = 12.sp, color = GoldTokens.TextDim, maxLines = 1)
                     }
                 }
             }
@@ -285,10 +286,10 @@ private fun EpisodeRow(
 ) {
     Focusable(onClick, modifier.padding(horizontal = 56.dp, vertical = 6.dp).fillMaxWidth(0.8f), focusScale = 1.02f) { focused ->
         Row(
-            Modifier.fillMaxWidth().background(if (focused) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f)).padding(10.dp),
+            Modifier.fillMaxWidth().background(if (focused) GoldTokens.focusFill(MaterialTheme.colorScheme.primary) else Color.White.copy(alpha = 0.04f)).padding(10.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Box(Modifier.width(210.dp).aspectRatio(16f / 9f).background(Color(0xFF22222A), RoundedCornerShape(8.dp))) {
+            Box(Modifier.width(210.dp).aspectRatio(16f / 9f).background(GoldTokens.Raised, RoundedCornerShape(8.dp))) {
                 val img = em?.still ?: ep.still ?: fallbackImage
                 if (img != null) AsyncImage(model = img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 if (progress > 0f) {
@@ -316,7 +317,7 @@ private fun EpisodeRow(
 private fun JumpDialog(onDismiss: () -> Unit, onJump: (Int) -> Unit) {
     var n by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(380.dp).background(Color(0xFF1B1B22), RoundedCornerShape(16.dp)).padding(24.dp)) {
+        Column(Modifier.width(380.dp).background(GoldTokens.Elevated, GoldTokens.ShapeL).padding(24.dp)) {
             Text("Jump to episode", style = MaterialTheme.typography.titleLarge)
             Text("Episode number in this season, or the overall number for long-running shows.", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
             Field("Episode number", n, KeyboardType.Number) { n = it.filter(Char::isDigit).take(5) }
@@ -338,7 +339,7 @@ fun PersonScreen(vm: AppViewModel, id: Int, name: String) {
 
     Column(Modifier.fillMaxSize().padding(top = 40.dp)) {
         Row(Modifier.padding(horizontal = 48.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-            Box(Modifier.size(140.dp, 200.dp).background(Color(0xFF22222A), RoundedCornerShape(12.dp))) {
+            Box(Modifier.size(140.dp, 200.dp).background(GoldTokens.Raised, RoundedCornerShape(12.dp))) {
                 d?.photo?.let { AsyncImage(model = it, contentDescription = name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             }
             Column(Modifier.weight(1f)) {

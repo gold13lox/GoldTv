@@ -1,6 +1,8 @@
 package app.reelbox.tv.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,10 +34,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -42,6 +48,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,10 +59,18 @@ import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.data.Kind
 import app.reelbox.tv.data.Quality
+import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.LocalAppearance
 import coil.compose.AsyncImage
 
-/** D-pad friendly clickable: scales up and draws an accent border when focused. */
+/** Darkens the lower part of a poster so badges, progress and the artwork's own text sit on calm ground. */
+private val PosterScrim = Brush.verticalGradient(listOf(Color.Transparent, Color(0x990B0A08)))
+
+/**
+ * D-pad friendly clickable. On focus it lifts slightly and lights up with a thin accent ring and a
+ * soft halo of the same colour around it. Scale, ring and halo are read in the draw phase only,
+ * so the animation never recomposes the content.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Focusable(
@@ -63,17 +78,25 @@ fun Focusable(
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
-    shape: Shape = RoundedCornerShape(10.dp),
+    shape: Shape = GoldTokens.ShapeM,
     focusScale: Float = 1.06f,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     var longFired by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) focusScale else 1f, label = "focusScale")
+    val lit by animateFloatAsState(
+        if (focused) 1f else 0f,
+        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+        label = "focus",
+    )
     val accent = MaterialTheme.colorScheme.primary
     Box(
         modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .graphicsLayer {
+                val s = 1f + (focusScale - 1f) * lit
+                scaleX = s
+                scaleY = s
+            }
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused?.invoke()
@@ -93,7 +116,18 @@ fun Focusable(
                     else -> false
                 }
             }
-            .then(if (focused) Modifier.border(3.dp, accent, shape) else Modifier)
+            .drawWithContent {
+                val t = lit
+                if (t < 0.01f) {
+                    drawContent()
+                } else {
+                    val outline = shape.createOutline(size, layoutDirection, this)
+                    // Halo first (its inner half ends up under the content), then the content, then the ring.
+                    drawOutline(outline, accent.copy(alpha = GoldTokens.FocusHaloAlpha * t), style = Stroke(GoldTokens.FocusHalo.toPx()))
+                    drawContent()
+                    drawOutline(outline, accent.copy(alpha = t), style = Stroke(GoldTokens.FocusRing.toPx()))
+                }
+            }
             .clip(shape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) { content(focused) }
@@ -107,43 +141,59 @@ fun TvButton(
     primary: Boolean = false,
     onFocused: (() -> Unit)? = null,
 ) {
-    Focusable(onClick, modifier, onFocused = onFocused, shape = RoundedCornerShape(50), focusScale = 1.05f) { focused ->
-        val bg = when {
-            focused -> Color.White
-            primary -> MaterialTheme.colorScheme.primary
-            else -> Color.White.copy(alpha = 0.12f)
+    Focusable(onClick, modifier, onFocused = onFocused, shape = GoldTokens.Pill, focusScale = 1.05f) { focused ->
+        val accent = MaterialTheme.colorScheme.primary
+        val fill = when {
+            focused -> Modifier.background(GoldTokens.accentBrush(accent))
+            primary -> Modifier.background(accent.copy(alpha = 0.22f)).border(1.dp, accent.copy(alpha = 0.6f), GoldTokens.Pill)
+            else -> Modifier.background(Color.White.copy(alpha = 0.08f))
         }
-        Box(Modifier.background(bg).padding(horizontal = 20.dp, vertical = 10.dp)) {
-            Text(text, color = if (focused) Color.Black else Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Box(fill.padding(horizontal = 20.dp, vertical = 10.dp)) {
+            Text(
+                text, color = if (focused) GoldTokens.onAccent(accent) else GoldTokens.TextHi,
+                fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp, maxLines = 1,
+            )
         }
     }
 }
 
 @Composable
 fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Focusable(onClick, modifier, shape = RoundedCornerShape(50), focusScale = 1.05f) { focused ->
-        val bg = when {
-            focused -> Color.White
-            selected -> MaterialTheme.colorScheme.primary
-            else -> Color.White.copy(alpha = 0.08f)
+    Focusable(onClick, modifier, shape = GoldTokens.Pill, focusScale = 1.05f) { focused ->
+        val accent = MaterialTheme.colorScheme.primary
+        val fill = when {
+            focused -> Modifier.background(GoldTokens.accentBrush(accent))
+            selected -> Modifier.background(accent.copy(alpha = 0.22f)).border(1.dp, accent.copy(alpha = 0.7f), GoldTokens.Pill)
+            else -> Modifier.background(Color.White.copy(alpha = 0.06f))
         }
-        Box(Modifier.background(bg).padding(horizontal = 14.dp, vertical = 7.dp)) {
-            Text(text, color = if (focused) Color.Black else Color.White, fontSize = 13.sp, maxLines = 1)
+        Box(fill.padding(horizontal = 14.dp, vertical = 7.dp)) {
+            Text(
+                text, fontSize = 13.sp, maxLines = 1,
+                color = when {
+                    focused -> GoldTokens.onAccent(accent)
+                    selected -> GoldTokens.TextHi
+                    else -> GoldTokens.TextDim
+                },
+                fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
         }
     }
 }
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier.padding(start = 4.dp, bottom = 8.dp, top = 14.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    Text(
+        text, modifier.padding(start = 4.dp, bottom = 8.dp, top = 14.dp),
+        style = MaterialTheme.typography.titleMedium, color = GoldTokens.TextHi, fontWeight = FontWeight.SemiBold,
+    )
 }
 
 @Composable
 fun RatingBadge(value: Double?, source: String? = null, modifier: Modifier = Modifier) {
     if (value == null) return
-    Row(modifier.background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-        Text("★ " + "%.1f".format(value), color = Color(0xFFFFC94D), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        if (source != null) Text(" $source", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+    Row(modifier.background(GoldTokens.Ink.copy(alpha = 0.75f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+        Text("★ " + "%.1f".format(value), color = GoldTokens.GoldMid, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        if (source != null) Text(" $source", color = GoldTokens.TextDim, fontSize = 10.sp)
     }
 }
 
@@ -151,8 +201,11 @@ fun RatingBadge(value: Double?, source: String? = null, modifier: Modifier = Mod
 fun QualityBadge(q: Quality, modifier: Modifier = Modifier) {
     if (q == Quality.UNKNOWN) return
     Text(
-        q.label, modifier.background(Color.White.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
-        color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black,
+        q.label,
+        modifier.background(GoldTokens.Ink.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
+            .border(1.dp, GoldTokens.LineStrong, RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        color = GoldTokens.GoldLight, fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 0.4.sp,
     )
 }
 
@@ -173,14 +226,20 @@ fun PosterCard(
     Graph.meta.version.collectAsState().value // recompose when metadata arrives
     val width = baseWidth * appearance.cardScale
     val isLive = item.kind == Kind.LIVE
+    val accent = MaterialTheme.colorScheme.primary
+    var cardFocused by remember { mutableStateOf(false) }
     Row(modifier, verticalAlignment = Alignment.Bottom) {
         if (number != null) {
+            // Big numeral in the accent gradient, kept faint so the poster stays the subject.
             Text(
-                "$number", fontSize = (width.value * 0.55f).sp, fontWeight = FontWeight.Black,
-                color = Color.White.copy(alpha = 0.18f), modifier = Modifier.padding(end = 2.dp),
+                "$number", Modifier.padding(end = 2.dp),
+                style = TextStyle(
+                    brush = GoldTokens.accentBrush(accent), alpha = 0.38f,
+                    fontSize = (width.value * 0.55f).sp, fontWeight = FontWeight.Black, letterSpacing = (-3).sp,
+                ),
             )
         }
-        Column(Modifier.width(if (isLive) width * 1.4f else width)) {
+        Column(Modifier.width(if (isLive) width * 1.4f else width).onFocusChanged { cardFocused = it.hasFocus }) {
             Focusable(
                 onClick = { onClick() },
                 onLongClick = onLongClick,
@@ -190,7 +249,7 @@ fun PosterCard(
                 },
                 modifier = Modifier.fillMaxWidth().aspectRatio(if (isLive) 16f / 9f else 2f / 3f),
             ) {
-                Box(Modifier.fillMaxSize().background(Color(0xFF1C1C24))) {
+                Box(Modifier.fillMaxSize().background(GoldTokens.Raised)) {
                     val img = lib.poster(item)
                     if (img != null) {
                         AsyncImage(
@@ -198,10 +257,14 @@ fun PosterCard(
                             contentScale = if (isLive) ContentScale.Fit else ContentScale.Crop,
                             modifier = Modifier.fillMaxSize().padding(if (isLive) 12.dp else 0.dp),
                         )
+                        if (!isLive) {
+                            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().fillMaxHeight(0.32f).background(PosterScrim))
+                        }
                     } else {
                         Text(
-                            item.title, Modifier.align(Alignment.Center).padding(8.dp),
-                            textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold, maxLines = 4,
+                            item.title, Modifier.align(Alignment.Center).padding(10.dp),
+                            textAlign = TextAlign.Center, maxLines = 4,
+                            color = GoldTokens.TextDim, style = MaterialTheme.typography.titleSmall,
                         )
                     }
                     Row(Modifier.align(Alignment.TopStart).padding(6.dp)) { QualityBadge(item.bestQuality) }
@@ -210,15 +273,19 @@ fun PosterCard(
                         RatingBadge(r?.value, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
                     }
                     if (progress != null && progress > 0f) {
-                        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color.Black.copy(alpha = 0.6f))) {
-                            Box(Modifier.fillMaxWidth(progress).height(4.dp).background(MaterialTheme.colorScheme.primary))
+                        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(GoldTokens.Ink.copy(alpha = 0.6f))) {
+                            Box(Modifier.fillMaxWidth(progress).height(3.dp).background(accent))
                         }
                     }
+                    // Hairline frame so dark posters don't melt into the background.
+                    Box(Modifier.fillMaxSize().border(1.dp, GoldTokens.Line, GoldTokens.ShapeM))
                 }
             }
             Text(
-                item.title, Modifier.padding(top = 6.dp, start = 2.dp), fontSize = 12.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White.copy(alpha = 0.85f),
+                item.title, Modifier.padding(top = 7.dp, start = 2.dp), fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (cardFocused) GoldTokens.TextHi else GoldTokens.TextDim,
+                fontWeight = if (cardFocused) FontWeight.SemiBold else FontWeight.Normal,
             )
         }
     }
@@ -234,8 +301,11 @@ fun ItemRow(
 ) {
     if (row.items.isEmpty()) return
     Column {
-        SectionTitle(row.title, Modifier.padding(start = 40.dp))
-        LazyRow(contentPadding = PaddingValues(horizontal = 40.dp, vertical = 8.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)) {
+        SectionTitle(row.title, Modifier.padding(start = GoldTokens.Gutter))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = GoldTokens.Gutter, vertical = 8.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(GoldTokens.Gap),
+        ) {
             itemsIndexed(row.items, key = { i, x -> "$i-${x.key}" }) { i, item ->
                 PosterCard(
                     item, onClick = { onClick(item) }, onFocused = { onFocused(item) },
@@ -247,23 +317,33 @@ fun ItemRow(
     }
 }
 
-/** Full-bleed background image with gradients so text on top stays readable. */
+/** Full-bleed background image with a soft vignette so text on top always reads. */
 @Composable
 fun Backdrop(url: String?, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize()) {
         if (url != null) {
-            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), alpha = 0.55f)
+            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), alpha = 0.6f)
         }
         val bg = MaterialTheme.colorScheme.background
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(bg, bg.copy(alpha = 0.7f), Color.Transparent))))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, bg.copy(alpha = 0.5f), bg))))
+        // Left: solid where the title sits, fading out across the picture.
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(0f to bg, 0.32f to bg.copy(alpha = 0.85f), 0.62f to bg.copy(alpha = 0.25f), 1f to Color.Transparent),
+            ),
+        )
+        // Top and bottom: a light veil at the top; the rows sit on solid ground at the bottom.
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(0f to bg.copy(alpha = 0.45f), 0.22f to Color.Transparent, 0.5f to bg.copy(alpha = 0.55f), 0.78f to bg),
+            ),
+        )
     }
 }
 
 @Composable
 fun Centered(text: String, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(text, color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+        Text(text, color = GoldTokens.TextDim, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge)
     }
 }
 

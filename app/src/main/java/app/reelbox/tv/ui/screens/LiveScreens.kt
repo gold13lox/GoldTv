@@ -1,6 +1,7 @@
 package app.reelbox.tv.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,7 +68,9 @@ import app.reelbox.tv.data.Programme
 import app.reelbox.tv.data.RecStatus
 import app.reelbox.tv.data.Recorder
 import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.Screen
+import app.reelbox.tv.ui.TabularNumbers
 import app.reelbox.tv.ui.components.Centered
 import app.reelbox.tv.ui.components.Chip
 import app.reelbox.tv.ui.components.Focusable
@@ -167,7 +170,8 @@ fun LiveTab(vm: AppViewModel) {
     Box(Modifier.fillMaxSize().onPreviewKeyEvent { ctrl.onKey(it) }) {
         Row(Modifier.fillMaxSize().padding(top = 18.dp, end = 18.dp)) {
             GroupsPane(
-                ctrl, groups, counts, group, Modifier.width(150.dp).fillMaxHeight(),
+                ctrl, groups, counts, group,
+                Modifier.width(150.dp).fillMaxHeight().background(GoldTokens.Panel.copy(alpha = 0.88f), GoldTokens.ShapeM),
                 modeLabel = if (countriesFound) (if (byCountry) "⇄  By type" else "⇄  By country") else null,
                 onToggleMode = {
                     val next = if (byCountry) "type" else "country"
@@ -290,7 +294,7 @@ private fun GroupsPane(
             .focusProperties { enter = { registry[ctrl.group] ?: FocusRequester.Default } }
             .focusGroup(),
         state = listState,
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 24.dp),
     ) {
         if (modeLabel != null) {
             item(key = "__group_mode__") { ModeRow(modeLabel, onToggleMode) }
@@ -327,16 +331,17 @@ private fun ChannelsPane(
 ) {
     val registry = remember { FocusRegistry() }
     Column(modifier) {
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(start = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                groupLabel(group), Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                groupLabel(group), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+                color = GoldTokens.TextHi, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            Text("  ${shown.size}", fontSize = 13.sp, color = Color.White.copy(alpha = 0.5f))
+            Text("  ${shown.size}", fontSize = 13.sp, color = GoldTokens.TextFaint, style = TabularNumbers)
         }
         Text(
             "OK watch · hold OK options · 0–9 channel number · hold OK on a group to check it",
-            Modifier.padding(start = 4.dp, bottom = 6.dp), fontSize = 11.sp, color = Color.White.copy(alpha = 0.35f), maxLines = 1,
+            Modifier.padding(start = 6.dp, bottom = 8.dp), fontSize = 11.sp, color = GoldTokens.TextFaint, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         if (shown.isEmpty() && offlineInGroup == 0) {
             Centered(
@@ -345,6 +350,7 @@ private fun ChannelsPane(
         } else {
             LazyColumn(
                 Modifier.fillMaxSize()
+                    .background(GoldTokens.Panel.copy(alpha = 0.55f), GoldTokens.ShapeM)
                     .onFocusChanged {
                         if (it.hasFocus) ctrl.pane = Pane.CHANNELS
                         else if (ctrl.pane == Pane.CHANNELS) ctrl.pane = Pane.NONE
@@ -353,8 +359,8 @@ private fun ChannelsPane(
                     .focusProperties { enter = { ctrl.channelEnter(registry, listState) } }
                     .focusGroup(),
                 state = listState,
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(shown, key = { it.key }, contentType = { 0 }) { ch ->
                     ChannelRow(
@@ -375,7 +381,7 @@ private fun ChannelsPane(
                     if (shown.isEmpty()) item(key = "\u0000all-offline", contentType = 2) {
                         Text(
                             "Every channel here is marked offline.", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
-                            fontSize = 13.sp, color = Color.White.copy(alpha = 0.5f),
+                            fontSize = 13.sp, color = GoldTokens.TextDim,
                         )
                     }
                     item(key = HIDDEN_TOGGLE_KEY, contentType = 1) {
@@ -416,9 +422,13 @@ fun ChannelActions(vm: AppViewModel, ch: CatalogItem, onDismiss: () -> Unit, onW
     val (cur, _) = remember(ch.key) { Graph.epg.nowAndNext(ch.key) }
     val first = remember { FocusRequester() }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(460.dp).background(Color(0xFF1B1B22), RoundedCornerShape(16.dp)).padding(22.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(ch.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            cur?.let { Text("Now: ${it.title} (until ${hm(it.stop)})", color = Color.White.copy(alpha = 0.6f)) }
+        Column(
+            Modifier.width(460.dp).background(GoldTokens.Elevated, GoldTokens.ShapeL).border(1.dp, GoldTokens.Line, GoldTokens.ShapeL)
+                .padding(22.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(ch.title, style = MaterialTheme.typography.titleLarge, color = GoldTokens.TextHi)
+            cur?.let { Text("Now: ${it.title} (until ${hm(it.stop)})", color = GoldTokens.TextDim) }
             TvButton("▶  Watch", { onDismiss(); if (onWatch != null) onWatch() else vm.playLive(ch) }, Modifier.focusRequester(first), primary = true)
             if (cur != null && ch.archiveDays > 0) TvButton("⟲  Start this show over", { onDismiss(); vm.playCatchup(ch, cur) })
             TvButton(if (vm.isFavorite(ch.key)) "Remove from favorites" else "♥  Add to favorites", { vm.toggleFavorite(ch.key); onDismiss() })
@@ -486,7 +496,7 @@ fun GuideTab(vm: AppViewModel) {
         // Time ruler
         Row(Modifier.padding(start = 24.dp + 150.dp)) {
             for (i in 0 until WINDOW_MIN / 30) {
-                Text(hm(start + i * 1_800_000L), Modifier.width(MIN_WIDTH * 30), color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                Text(hm(start + i * 1_800_000L), Modifier.width(MIN_WIDTH * 30), color = GoldTokens.TextDim, fontSize = 12.sp, style = TabularNumbers)
             }
         }
         LazyColumn(contentPadding = PaddingValues(start = 24.dp, bottom = 40.dp)) {
@@ -510,9 +520,12 @@ fun GuideTab(vm: AppViewModel) {
 
     recordAsk?.let { (ch, pr) ->
         Dialog(onDismissRequest = { recordAsk = null }) {
-            Column(Modifier.width(420.dp).background(Color(0xFF1B1B22), RoundedCornerShape(16.dp)).padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(pr.title, style = MaterialTheme.typography.titleLarge)
-                Text("${ch.title} · ${hm(pr.start)}–${hm(pr.stop)}", color = Color.White.copy(alpha = 0.6f))
+            Column(
+                Modifier.width(420.dp).background(GoldTokens.Elevated, GoldTokens.ShapeL).border(1.dp, GoldTokens.Line, GoldTokens.ShapeL).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(pr.title, style = MaterialTheme.typography.titleLarge, color = GoldTokens.TextHi)
+                Text("${ch.title} · ${hm(pr.start)}–${hm(pr.stop)}", color = GoldTokens.TextDim)
                 TvButton("●  Record", {
                     Recorder.schedule(ctx, ch, pr.title, pr.start - 60_000, pr.stop + 180_000)
                     vm.say("Recording scheduled. Keep the device on standby, not unplugged.")
@@ -545,7 +558,7 @@ private fun GuideInfo(focused: MutableState<Pair<CatalogItem, Programme>?>) {
                     )
                 }
             }
-            Text(pr.desc ?: "", color = Color.White.copy(alpha = 0.7f), maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+            Text(pr.desc ?: "", color = GoldTokens.TextDim, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
         }
     }
 }
@@ -588,24 +601,29 @@ private fun GuideRow(
                     modifier = Modifier.width(w).fillMaxHeight().padding(end = 2.dp),
                     onFocused = { onFocused(pr) }, focusScale = 1f, shape = RoundedCornerShape(4.dp),
                 ) { f ->
+                    val accent = MaterialTheme.colorScheme.primary
                     Box(
-                        Modifier.fillMaxSize().background(
-                            when {
-                                f -> Color.White
-                                isNow -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                replay -> GuideCatchupGreen.copy(alpha = 0.12f)
-                                past -> Color.White.copy(alpha = 0.04f)
-                                else -> Color.White.copy(alpha = 0.09f)
-                            },
-                        ).padding(horizontal = 8.dp),
+                        Modifier.fillMaxSize()
+                            .then(
+                                if (f) Modifier.background(GoldTokens.accentBrush(accent))
+                                else Modifier.background(
+                                    when {
+                                        isNow -> accent.copy(alpha = 0.22f)
+                                        replay -> GuideCatchupGreen.copy(alpha = 0.12f)
+                                        past -> Color.White.copy(alpha = 0.03f)
+                                        else -> Color.White.copy(alpha = 0.07f)
+                                    },
+                                ),
+                            )
+                            .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
                             if (replay) "⟲ ${pr.title}" else pr.title,
                             color = when {
-                                f -> Color.Black
-                                past && !replay -> Color.White.copy(alpha = 0.45f)
-                                else -> Color.White
+                                f -> GoldTokens.onAccent(accent)
+                                past && !replay -> GoldTokens.TextFaint
+                                else -> GoldTokens.TextHi
                             },
                             maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
                         )
@@ -625,14 +643,15 @@ fun RecordingsTab(vm: AppViewModel) {
     val state by Graph.store.state.collectAsState()
     val recs = state.recordings.sortedByDescending { it.startAt }
     Column(Modifier.fillMaxSize().padding(32.dp)) {
-        Text("Recordings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Record from Live TV (hold OK on a channel) or schedule from the TV Guide.", color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp)
+        Text("Recordings", style = MaterialTheme.typography.headlineMedium, color = GoldTokens.TextHi)
+        Text("Record from Live TV (hold OK on a channel) or schedule from the TV Guide.", color = GoldTokens.TextDim, fontSize = 13.sp)
         VSpace(16.dp)
         if (recs.isEmpty()) Centered("No recordings yet")
         else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(recs, key = { it.id }) { r ->
                 Row(
-                    Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(10.dp)).padding(14.dp),
+                    Modifier.fillMaxWidth().background(GoldTokens.Raised.copy(alpha = 0.85f), GoldTokens.ShapeM)
+                        .border(1.dp, GoldTokens.Line, GoldTokens.ShapeM).padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -644,7 +663,7 @@ fun RecordingsTab(vm: AppViewModel) {
                             color = when (r.status) {
                                 RecStatus.RECORDING -> Color(0xFFFF6B6B)
                                 RecStatus.FAILED -> Color(0xFFFF8A80)
-                                else -> Color.White.copy(alpha = 0.6f)
+                                else -> GoldTokens.TextDim
                             }, fontSize = 13.sp,
                         )
                     }
@@ -663,16 +682,17 @@ private fun ModeRow(label: String, onClick: () -> Unit) {
     Focusable(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-        shape = RoundedCornerShape(6.dp),
+        shape = GoldTokens.ShapeS,
         focusScale = 1f,
     ) { focused ->
         Text(
             label,
             Modifier.fillMaxWidth()
-                .background(if (focused) Color.White else Color.White.copy(alpha = 0.06f))
+                .background(if (focused) GoldTokens.focusFill(MaterialTheme.colorScheme.primary) else Color.White.copy(alpha = 0.05f))
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             fontSize = 12.sp,
-            color = if (focused) Color.Black else Color.White.copy(alpha = 0.75f),
+            color = if (focused) GoldTokens.TextHi else GoldTokens.TextDim,
+            fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
         )
     }

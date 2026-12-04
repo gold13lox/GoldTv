@@ -34,6 +34,7 @@ import app.reelbox.tv.data.LoadState
 import app.reelbox.tv.data.Profile
 import app.reelbox.tv.ui.ACCENTS
 import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.components.Focusable
 import app.reelbox.tv.ui.components.TvButton
 import app.reelbox.tv.ui.components.VSpace
@@ -107,7 +108,7 @@ fun ProfilesScreen(vm: AppViewModel) {
 fun PinDialog(onDismiss: () -> Unit, onPin: (String) -> Unit) {
     var pin by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(360.dp).background(Color(0xFF1B1B22), RoundedCornerShape(16.dp)).padding(24.dp)) {
+        Column(Modifier.width(360.dp).background(GoldTokens.Elevated, GoldTokens.ShapeL).padding(24.dp)) {
             Text("Enter PIN", style = MaterialTheme.typography.titleLarge)
             Field("PIN", pin, KeyboardType.NumberPassword) { pin = it.filter(Char::isDigit).take(6) }
             VSpace(8.dp)
@@ -121,7 +122,7 @@ fun NewProfileDialog(onDismiss: () -> Unit, onCreate: (String, Boolean) -> Unit)
     var name by remember { mutableStateOf("") }
     var kid by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(420.dp).background(Color(0xFF1B1B22), RoundedCornerShape(16.dp)).padding(24.dp)) {
+        Column(Modifier.width(420.dp).background(GoldTokens.Elevated, GoldTokens.ShapeL).padding(24.dp)) {
             Text("New profile", style = MaterialTheme.typography.titleLarge)
             Field("Name", name) { name = it }
             VSpace(8.dp)
