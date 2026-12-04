@@ -146,6 +146,9 @@ fun SettingsTab(vm: AppViewModel) {
         // ---------------- Metadata ----------------
         SmoothPlaybackSettings()
         VpnSettings()
+        // [live-extras-settings]
+        // [trakt-settings]
+        // [phone-remote-settings]
         Section("Ratings & artwork")
         Text(
             "Free keys: themoviedb.org (Settings → API) and omdbapi.com/apikey.aspx. Without them, the provider's info is used.",

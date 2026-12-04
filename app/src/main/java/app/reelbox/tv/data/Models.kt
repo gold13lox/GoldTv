@@ -232,6 +232,18 @@ data class AppSettings(
     val showVpnBadge: Boolean = true,
     /** Refuse to start playback while no VPN is active. */
     val requireVpn: Boolean = false,
+    // Live TV extras
+    /** Hide channels that keep failing to play (they come back automatically when they work again). */
+    val hideDeadChannels: Boolean = true,
+    // Trakt (watch history / progress / watchlist sync). Keys come from the user's own Trakt API app.
+    val traktClientId: String = "",
+    val traktClientSecret: String = "",
+    val traktAccessToken: String = "",
+    val traktRefreshToken: String = "",
+    val traktExpiresAt: Long = 0,
+    val traktUser: String = "",
+    // Phone remote: a web page on the home network for searching / typing / voice dictation from a phone.
+    val phoneRemoteEnabled: Boolean = true,
 )
 
 @Serializable
