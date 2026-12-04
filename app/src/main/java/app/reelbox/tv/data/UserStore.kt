@@ -1,0 +1,48 @@
+package app.reelbox.tv.data
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+
+/** All user state (playlists, profiles, history, settings) in one JSON file. */
+class UserStore(context: Context) {
+    private val file = File(context.filesDir, "state.json")
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var saveJob: Job? = null
+
+    val state = MutableStateFlow(load())
+
+    private fun load(): AppState = runCatching {
+        if (file.exists()) Net.json.decodeFromString(AppState.serializer(), file.readText()) else AppState()
+    }.getOrElse { AppState() }
+
+    fun update(f: (AppState) -> AppState) {
+        state.update(f)
+        saveJob?.cancel()
+        saveJob = scope.launch { delay(400); saveNow() }
+    }
+
+    fun updateSettings(f: (AppSettings) -> AppSettings) = update { it.copy(settings = f(it.settings)) }
+
+    fun updateProfile(profileId: String, f: (ProfileData) -> ProfileData) = update {
+        it.copy(profileData = it.profileData + (profileId to f(it.profileData[profileId] ?: ProfileData())))
+    }
+
+    fun data(profileId: String): ProfileData = state.value.profileData[profileId] ?: ProfileData()
+
+    @Synchronized
+    fun saveNow() {
+        runCatching {
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(Net.json.encodeToString(AppState.serializer(), state.value))
+            tmp.renameTo(file)
+        }
+    }
+}

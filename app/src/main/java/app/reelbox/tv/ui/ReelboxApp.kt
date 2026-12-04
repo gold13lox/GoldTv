@@ -1,0 +1,62 @@
+package app.reelbox.tv.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import app.reelbox.tv.Graph
+import app.reelbox.tv.player.MultiViewScreen
+import app.reelbox.tv.player.PlayerScreen
+import app.reelbox.tv.ui.screens.MainScreen
+import app.reelbox.tv.ui.screens.MovieScreen
+import app.reelbox.tv.ui.screens.PersonScreen
+import app.reelbox.tv.ui.screens.ProfilesScreen
+import app.reelbox.tv.ui.screens.SeriesScreen
+import app.reelbox.tv.ui.screens.SetupScreen
+import kotlinx.coroutines.delay
+
+@Composable
+fun ReelboxApp(vm: AppViewModel = viewModel()) {
+    val state by Graph.store.state.collectAsState()
+    ReelboxTheme(state.settings) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            BackHandler(enabled = vm.stack.size > 1) { vm.pop() }
+            // key(): a new screen of the same type (movie → similar movie, player → catch-up player)
+            // must get fresh state instead of reusing the previous one.
+            val s = vm.current
+            key(s, vm.stack.size) { when (s) {
+                Screen.Setup -> SetupScreen(vm)
+                Screen.Profiles -> ProfilesScreen(vm)
+                Screen.Main -> MainScreen(vm)
+                is Screen.Movie -> MovieScreen(vm, s.key)
+                is Screen.Series -> SeriesScreen(vm, s.key)
+                is Screen.Person -> PersonScreen(vm, s.id, s.name)
+                is Screen.Player -> PlayerScreen(vm, s.req)
+                Screen.MultiView -> MultiViewScreen(vm)
+            } }
+            vm.toast?.let { msg ->
+                LaunchedEffect(msg) { delay(3500); vm.toast = null }
+                Text(
+                    msg,
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp)
+                        .background(Color(0xEE22222A), RoundedCornerShape(12.dp)).padding(horizontal = 20.dp, vertical = 12.dp),
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
