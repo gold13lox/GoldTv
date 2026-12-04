@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/banner.png" alt="GoldTv" width="640"></p>
+
 # GoldTv
 
 A free, open-source IPTV player for Android TV and Fire TV, built to **not lag**: smart buffering, instant reconnects, and VPN-aware networking (works well with NordVPN). No ads, no account, no tracking.
