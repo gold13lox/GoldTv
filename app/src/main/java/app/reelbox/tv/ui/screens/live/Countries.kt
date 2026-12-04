@@ -157,7 +157,10 @@ internal object Countries {
         return present.filter { it != g }.sortedBy { it.lowercase() } + if (g in present) listOf(g) else emptyList()
     }
 
-    /** Channel types inside one country (News, Sports, Reality…), A–Z with "Other" last. */
+    /** Shown first inside a country, in this order (the owner watches news and sports most). */
+    private val FIRST_SUBS = listOf("News", "Sports")
+
+    /** Channel types inside one country: News, Sports, then the rest A–Z with "Other" last. */
     fun subs(channels: List<CatalogItem>, country: String): List<String> {
         val idx = index(channels)
         val present = HashSet<String>()
@@ -165,6 +168,8 @@ internal object Countries {
             val p = idx[c.key] ?: continue
             if (p.country == country) present += p.sub
         }
-        return present.filter { it != "Other" }.sortedBy { it.lowercase() } + if ("Other" in present) listOf("Other") else emptyList()
+        return FIRST_SUBS.filter { it in present } +
+            present.filter { it != "Other" && it !in FIRST_SUBS }.sortedBy { it.lowercase() } +
+            if ("Other" in present) listOf("Other") else emptyList()
     }
 }

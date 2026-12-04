@@ -83,7 +83,8 @@ fun Focusable(
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    var longFired by remember { mutableStateOf(false) }
+    // OK-key bookkeeping (plain fields: only read in the key handler, never in composition).
+    val ok = remember { OkKeyState() }
     val lit by animateFloatAsState(
         if (focused) 1f else 0f,
         animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
@@ -99,20 +100,42 @@ fun Focusable(
             }
             .onFocusChanged {
                 focused = it.isFocused
-                if (it.isFocused) onFocused?.invoke()
+                if (it.isFocused) onFocused?.invoke() else ok.reset()
             }
-            // Holding OK on a remote arrives as repeated key-downs; treat the first repeat as a long press
-            // and swallow the rest (including the key-up) so it doesn't also count as a click.
+            // OK on a remote. Only a press that *started here* counts: when a dialog or screen opens while OK
+            // is still held (hold OK → options dialog), that hold's repeats and its release land on the new
+            // screen's first button and used to press it ("Watch", "Add to favourites"…). Those are swallowed.
+            // With a long-press action we handle OK fully ourselves: the first repeat is the long press (once),
+            // otherwise the release is the click; nothing reaches combinedClickable, so its own key long-press
+            // can't fire a second time.
             .onPreviewKeyEvent { e ->
                 val isOk = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
-                if (onLongClick == null || !isOk) return@onPreviewKeyEvent false
+                if (!isOk) return@onPreviewKeyEvent false
                 when (e.type) {
-                    KeyEventType.KeyDown ->
-                        if (e.nativeKeyEvent.repeatCount > 0) {
-                            if (!longFired) { longFired = true; onLongClick() }
+                    KeyEventType.KeyDown -> when {
+                        e.nativeKeyEvent.repeatCount == 0 -> {
+                            ok.down = true
+                            ok.longFired = false
+                            onLongClick != null
+                        }
+                        !ok.down -> true // a hold that began before this got focus
+                        onLongClick != null -> {
+                            if (!ok.longFired) { ok.longFired = true; onLongClick() }
                             true
-                        } else { longFired = false; false }
-                    KeyEventType.KeyUp -> if (longFired) { longFired = false; true } else false
+                        }
+                        else -> false
+                    }
+                    KeyEventType.KeyUp -> {
+                        val pressedHere = ok.down
+                        val wasLong = ok.longFired
+                        ok.reset()
+                        when {
+                            !pressedHere -> true // release of a press that began elsewhere
+                            onLongClick == null -> false // combinedClickable turns it into the click
+                            wasLong -> true
+                            else -> { onClick(); true }
+                        }
+                    }
                     else -> false
                 }
             }
@@ -131,6 +154,13 @@ fun Focusable(
             .clip(shape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) { content(focused) }
+}
+
+/** Whether the OK key went down on this item, and whether that hold already fired the long press. */
+private class OkKeyState {
+    var down = false
+    var longFired = false
+    fun reset() { down = false; longFired = false }
 }
 
 @Composable

@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -93,6 +94,7 @@ import app.reelbox.tv.ui.screens.live.HIDDEN_TOGGLE_KEY
 import app.reelbox.tv.ui.screens.live.HiddenToggleRow
 import app.reelbox.tv.ui.screens.live.LiveController
 import app.reelbox.tv.ui.screens.live.LiveMemory
+import app.reelbox.tv.ui.screens.live.LivePrep
 import app.reelbox.tv.ui.screens.live.LivePreviewPane
 import app.reelbox.tv.ui.screens.live.NUMBER_TIMEOUT_MS
 import app.reelbox.tv.ui.screens.live.NumberOverlay
@@ -102,7 +104,6 @@ import app.reelbox.tv.ui.screens.live.channelNumbers
 import app.reelbox.tv.ui.screens.live.filterGroup
 import app.reelbox.tv.ui.screens.live.hasSportsLevel
 import app.reelbox.tv.ui.screens.live.isCountryGroup
-import app.reelbox.tv.ui.screens.live.hasCountries
 import app.reelbox.tv.ui.screens.live.countryOf
 import app.reelbox.tv.ui.screens.live.groupCounts
 import app.reelbox.tv.ui.screens.live.groupLabel
@@ -110,7 +111,9 @@ import app.reelbox.tv.ui.screens.live.initialIndexFor
 import app.reelbox.tv.ui.screens.live.liveGroups
 import app.reelbox.tv.ui.screens.live.numbersToChannels
 import app.reelbox.tv.ui.screens.live.rememberMinuteClock
+import app.reelbox.tv.ui.screens.live.rememberRegisteredRequester
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
@@ -132,14 +135,7 @@ fun LiveTab(vm: AppViewModel) {
     val guide by Graph.epg.guide.collectAsState()
     val p = vm.profile
     val order = state.settings.liveChannelOrder
-    val channels = remember(catalog, p, order) {
-        val list = Graph.library.live(p)
-        when (order) {
-            "number" -> list.sortedWith(compareBy<CatalogItem>({ it.number ?: Int.MAX_VALUE }))
-            "az" -> list.sortedBy { it.title.lowercase() }
-            else -> list
-        }
-    }
+    val base = remember(catalog, p) { Graph.library.live(p) }
     val favs = p?.let { state.profileData[it.id]?.favorites }.orEmpty()
     val showProvider = state.settings.showProviderCategories
     val ctrl = remember(vm) { LiveController(vm) }
@@ -147,13 +143,23 @@ fun LiveTab(vm: AppViewModel) {
     // to show its own categories underneath. Falls back to News/Sports/… if the playlist has no countries.
     val byCountryWanted = state.settings.liveGroupMode != "type"
     // Sorting thousands of channels into countries/types is too slow for the main thread on a Fire Stick
-    // (it froze and crashed the app). Do it in the background; until it's ready, show the News/Sports groups.
-    val sorted by produceState<Pair<List<CatalogItem>, Boolean>?>(null, channels) {
-        value = withContext(Dispatchers.Default) { channels to runCatching { hasCountries(channels) }.getOrDefault(false) }
+    // (it froze and crashed the app). Do it in the background: drop separator/placeholder entries, apply the
+    // ⇅ order (and the smart network order for "Provider"), find the countries. Until it's ready, show the
+    // playlist as it is with just Favorites / All.
+    val prep by produceState(LivePrep.cached(catalog, p, order), catalog, p, order) {
+        if (value?.matches(catalog, p, order) == true) return@produceState
+        LivePrep.cached(catalog, p, order)?.let { value = it; return@produceState }
+        value = withContext(Dispatchers.Default) {
+            runCatching { LivePrep.build(base, order, catalog, p) }
+                .getOrElse { LivePrep(catalog, p, order, base, emptyMap(), false) }
+        }
     }
-    // Only true once *this* channel list has been sorted (never sorts on the main thread after a playlist refresh).
-    val sortReady = sorted?.first === channels
-    val countriesFound = sortReady && sorted?.second == true
+    // Only set once *this* channel list has been prepared (never sorts on the main thread after a playlist refresh).
+    val ready = prep?.takeIf { it.matches(catalog, p, order) }
+    val channels = ready?.channels ?: base
+    val smart = ready?.smart ?: emptyMap()
+    val sortReady = ready != null
+    val countriesFound = ready?.hasCountries == true
     val sortingCountries = byCountryWanted && !sortReady
     val byCountry = byCountryWanted && countriesFound
     val expanded = if (byCountry) ctrl.expandedCountry else null
@@ -173,7 +179,7 @@ fun LiveTab(vm: AppViewModel) {
     val dead by Graph.health.dead.collectAsState()
     val hideDead = state.settings.hideDeadChannels
     val showHidden = ctrl.showHidden
-    val all = remember(group, channels, favs) { filterGroup(channels, favs, group) }
+    val all = remember(group, channels, favs, smart) { filterGroup(channels, favs, group, smart) }
     val hidden = remember(dead, hideDead, showHidden, group) {
         if (hideDead && !showHidden) dead - setOfNotNull(LiveMemory.focusKey) else emptySet()
     }
@@ -188,6 +194,7 @@ fun LiveTab(vm: AppViewModel) {
         ctrl.favs = favs
         ctrl.shown = shown
         ctrl.byNumber = byNumber
+        ctrl.smart = smart
         ctrl.hideDead = hideDead
         ctrl.moveLeft = { focusManager.moveFocus(FocusDirection.Left) }
     }
@@ -198,13 +205,13 @@ fun LiveTab(vm: AppViewModel) {
         Row(Modifier.fillMaxSize().padding(top = 18.dp, end = 18.dp)) {
             GroupsPane(
                 ctrl, groups, counts, group,
-                Modifier.panelSlide().width(150.dp).fillMaxHeight().background(GoldTokens.Panel.copy(alpha = 0.88f), GoldTokens.ShapeM),
+                Modifier.panelSlide().width(160.dp).fillMaxHeight().background(GoldTokens.Panel.copy(alpha = 0.88f), GoldTokens.ShapeM),
                 modeLabel = when {
                     sortingCountries -> "Sorting by country…"
                     countriesFound -> if (byCountry) "⇄  By type" else "⇄  By country"
                     else -> null
                 },
-                orderLabel = when (order) { "number" -> "⇅  Order: Number"; "az" -> "⇅  Order: A–Z"; else -> "⇅  Order: Provider" },
+                orderLabel = when (order) { "number" -> "⇅  Order: Number"; "az" -> "⇅  Order: A–Z"; else -> "⇅  Order: Smart" }, // "provider": playlist order, grouped by network inside a country's sections
                 onToggleOrder = {
                     val next = when (order) { "provider" -> "number"; "number" -> "az"; else -> "provider" }
                     Graph.store.updateSettings { it.copy(liveChannelOrder = next) }
@@ -320,6 +327,11 @@ private fun GroupsPane(
 ) {
     val registry = remember { FocusRegistry() }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (groups.indexOf(selected) - 3).coerceAtLeast(0))
+    val scope = rememberCoroutineScope()
+    // Key of the row under the focus in this pane (a group, or one of the two switch rows). Plain holder:
+    // only the key handler reads it.
+    val focusedRow = remember { arrayOfNulls<String>(1) }
+    val switchRows = listOfNotNull(MODE_ROW_KEY.takeIf { modeLabel != null }, ORDER_ROW_KEY.takeIf { orderLabel != null })
     LazyColumn(
         modifier
             .onFocusChanged {
@@ -327,15 +339,39 @@ private fun GroupsPane(
                 else {
                     if (ctrl.pane == Pane.GROUPS) ctrl.pane = Pane.NONE
                     ctrl.focusedGroup = null
+                    focusedRow[0] = null
                 }
             }
-            // Right before the dwell has switched groups: switch now and enter the new group's list.
             .onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val fg = ctrl.focusedGroup
-                if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionRight && fg != null && fg != ctrl.group) {
+                // Right before the dwell has switched groups: switch now and enter the new group's list.
+                if (e.key == Key.DirectionRight && fg != null && fg != ctrl.group) {
                     ctrl.selectGroup(fg, enterList = true)
-                    true
-                } else false
+                    return@onPreviewKeyEvent true
+                }
+                // Wrap-around: Up on the top row jumps to the last group, Down on the last group to the top.
+                // A fresh press only; holding the key stops at the end.
+                val up = e.key == Key.DirectionUp
+                val down = e.key == Key.DirectionDown
+                if ((!up && !down) || groups.isEmpty()) return@onPreviewKeyEvent false
+                val cur = focusedRow[0] ?: return@onPreviewKeyEvent false
+                val top = switchRows.firstOrNull() ?: groups.first()
+                val atTop = up && cur == top
+                val atBottom = down && cur == groups.last()
+                if (!atTop && !atBottom) return@onPreviewKeyEvent false
+                if (e.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                val target = if (atTop) groups.last() else top
+                val index = if (atTop) switchRows.size + groups.size - 1 else 0
+                scope.launch {
+                    if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) listState.scrollToItem(index)
+                    repeat(10) {
+                        registry[target]?.let { r -> runCatching { r.requestFocus() } }
+                        withFrameNanos { }
+                        if (focusedRow[0] == target) return@launch
+                    }
+                }
+                true
             }
             // Entering the pane lands on the selected group, not on whatever row is nearest.
             .focusProperties { enter = { registry[ctrl.group] ?: FocusRequester.Default } }
@@ -344,10 +380,14 @@ private fun GroupsPane(
         contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 24.dp),
     ) {
         if (modeLabel != null) {
-            item(key = "__group_mode__") { ModeRow(modeLabel, onToggleMode) }
+            item(key = MODE_ROW_KEY) {
+                ModeRow(modeLabel, onToggleMode, registry, MODE_ROW_KEY) { ctrl.focusedGroup = null; focusedRow[0] = MODE_ROW_KEY }
+            }
         }
         if (orderLabel != null) {
-            item(key = "__group_order__") { ModeRow(orderLabel, onToggleOrder) }
+            item(key = ORDER_ROW_KEY) {
+                ModeRow(orderLabel, onToggleOrder, registry, ORDER_ROW_KEY) { ctrl.focusedGroup = null; focusedRow[0] = ORDER_ROW_KEY }
+            }
         }
         items(groups, key = { it }) { g ->
             GroupRow(
@@ -355,7 +395,7 @@ private fun GroupsPane(
                 count = counts[g] ?: 0,
                 selected = g == selected,
                 registry = registry,
-                onFocused = { ctrl.focusedGroup = it },
+                onFocused = { ctrl.focusedGroup = it; focusedRow[0] = it },
                 onClick = {
                     when {
                         isCountryGroup(it) -> ctrl.toggleCountry(it)
@@ -389,7 +429,7 @@ private fun ChannelsPane(
     Column(modifier) {
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                groupLabel(group), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+                groupLabel(group).trim(), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
                 color = GoldTokens.TextHi, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text("  ${shown.size}", fontSize = 13.sp, color = GoldTokens.TextFaint, style = TabularNumbers)
@@ -411,6 +451,8 @@ private fun ChannelsPane(
                         if (it.hasFocus) ctrl.pane = Pane.CHANNELS
                         else if (ctrl.pane == Pane.CHANNELS) ctrl.pane = Pane.NONE
                     }
+                    // Up on the first channel → last, Down on the last row → first (Left/Right untouched).
+                    .onPreviewKeyEvent { ctrl.wrapChannels(it, shown, offlineInGroup > 0) }
                     // Entering the list (Right from groups, Left from the preview) lands on the last channel.
                     .focusProperties { enter = { ctrl.channelEnter(registry, listState) } }
                     .focusGroup(),
@@ -441,7 +483,10 @@ private fun ChannelsPane(
                         )
                     }
                     item(key = HIDDEN_TOGGLE_KEY, contentType = 1) {
-                        HiddenToggleRow(offlineInGroup, ctrl.showHidden, registry, onToggleHidden)
+                        HiddenToggleRow(
+                            offlineInGroup, ctrl.showHidden, registry, onToggleHidden,
+                            onFocused = { ctrl.rowFocusKey = HIDDEN_TOGGLE_KEY },
+                        )
                     }
                 }
             }
@@ -477,31 +522,49 @@ fun ChannelActions(vm: AppViewModel, ch: CatalogItem, onDismiss: () -> Unit, onW
     val state by Graph.store.state.collectAsState()
     val (cur, _) = remember(ch.key) { Graph.epg.nowAndNext(ch.key) }
     val first = remember { FocusRequester() }
+    // The dialog opens while OK is still held on the channel (hold OK = options). Ignore that hold's repeats
+    // and its release until a fresh press arrives; they used to press the first button ("Watch") or, after the
+    // list changed, whatever button had the focus.
+    val armed = remember(ch.key) { booleanArrayOf(false) }
+    // Each choice acts once: a second click from a quick double press can't toggle a favourite back.
+    val done = remember(ch.key) { booleanArrayOf(false) }
+    fun once(action: () -> Unit): () -> Unit = { if (!done[0]) { done[0] = true; action() } }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             Modifier.width(460.dp).background(GoldTokens.Elevated, GoldTokens.ShapeL).border(1.dp, GoldTokens.Line, GoldTokens.ShapeL)
+                .onPreviewKeyEvent { e ->
+                    if (armed[0]) false
+                    else if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) { armed[0] = true; false }
+                    else true
+                }
                 .padding(22.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(ch.title, style = MaterialTheme.typography.titleLarge, color = GoldTokens.TextHi)
             cur?.let { Text("Now: ${it.title} (until ${hm(it.stop)})", color = GoldTokens.TextDim) }
-            TvButton("▶  Watch", { onDismiss(); if (onWatch != null) onWatch() else vm.playLive(ch) }, Modifier.focusRequester(first), primary = true)
-            if (cur != null && ch.archiveDays > 0) TvButton("⟲  Start this show over", { onDismiss(); vm.playCatchup(ch, cur) })
-            TvButton(if (vm.isFavorite(ch.key)) "Remove from favorites" else "♥  Add to favorites", { vm.toggleFavorite(ch.key); onDismiss() })
+            TvButton("▶  Watch", once { onDismiss(); if (onWatch != null) onWatch() else vm.playLive(ch) }, Modifier.focusRequester(first), primary = true)
+            if (cur != null && ch.archiveDays > 0) TvButton("⟲  Start this show over", once { onDismiss(); vm.playCatchup(ch, cur) })
+            // Label read once when the dialog opens: it doesn't flip under the focus while the dialog closes.
+            val isFav = remember(ch.key) { vm.isFavorite(ch.key) }
+            TvButton(if (isFav) "Remove from favorites" else "♥  Add to favorites", once {
+                vm.toggleFavorite(ch.key)
+                vm.say(if (isFav) "Removed from favorites" else "Added to favorites")
+                onDismiss()
+            })
             val inMv = ch.key in state.multiView
-            TvButton(if (inMv) "Remove from multi-view" else "⊞  Add to multi-view", {
+            TvButton(if (inMv) "Remove from multi-view" else "⊞  Add to multi-view", once {
                 Graph.store.update { s ->
                     s.copy(multiView = if (inMv) s.multiView - ch.key else (s.multiView + ch.key).takeLast(4))
                 }
                 vm.say(if (inMv) "Removed from multi-view" else "Added to multi-view (max 4)")
                 onDismiss()
             })
-            if (cur != null) TvButton("●  Record this show", {
+            if (cur != null) TvButton("●  Record this show", once {
                 Recorder.schedule(ctx, ch, cur.title, System.currentTimeMillis(), cur.stop + 120_000); vm.say("Recording ${cur.title}"); onDismiss()
             })
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(30, 60, 120).forEach { m ->
-                    TvButton("● ${m}m", { Recorder.recordNow(ctx, ch, m); vm.say("Recording for $m minutes"); onDismiss() })
+                    TvButton("● ${m}m", once { Recorder.recordNow(ctx, ch, m); vm.say("Recording for $m minutes"); onDismiss() })
                 }
             }
         }
@@ -736,12 +799,18 @@ fun RecordingsTab(vm: AppViewModel) {
     }
 }
 
-/** "By type / By country" switch at the top of the groups list. */
+/** List keys of the two switch rows at the top of the groups list (can't clash with group names). */
+private const val MODE_ROW_KEY = "\u0000group-mode"
+private const val ORDER_ROW_KEY = "\u0000group-order"
+
+/** "By type / By country" (and "Order") switch at the top of the groups list. */
 @Composable
-private fun ModeRow(label: String, onClick: () -> Unit) {
+private fun ModeRow(label: String, onClick: () -> Unit, registry: FocusRegistry, key: String, onFocused: () -> Unit) {
+    val requester = rememberRegisteredRequester(registry, key)
     Focusable(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).focusRequester(requester),
+        onFocused = onFocused,
         shape = GoldTokens.ShapeS,
         focusScale = 1f,
     ) { focused ->

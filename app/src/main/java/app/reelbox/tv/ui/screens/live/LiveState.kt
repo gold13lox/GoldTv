@@ -14,7 +14,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.media3.common.Player
 import app.reelbox.tv.Graph
@@ -199,35 +201,55 @@ internal fun groupCounts(
 internal fun groupLabel(g: String): String = when {
     g == GROUP_FAVORITES -> "♥  Favorites"
     g.startsWith(COUNTRY_PREFIX) -> g.removePrefix(COUNTRY_PREFIX).let { "${Countries.flag(it)}  $it" }
-    g.startsWith(SUB_PREFIX) -> "      " + g.substringAfter(SUB_SEP) + if (hasSportsLevel(g)) "  ▸" else ""
-    g.startsWith(SPORT_PREFIX) -> "            " + g.substringAfterLast(SUB_SEP)
+    g.startsWith(SUB_PREFIX) -> "   " + g.substringAfter(SUB_SEP) + if (hasSportsLevel(g)) " ▸" else ""
+    g.startsWith(SPORT_PREFIX) -> "      " + g.substringAfterLast(SUB_SEP)
     g.startsWith(PROVIDER_PREFIX) -> g.removePrefix(PROVIDER_PREFIX)
     else -> g
 }
 
-internal fun filterGroup(channels: List<CatalogItem>, favs: Set<String>, g: String): List<CatalogItem> = when {
+/**
+ * Channels of group [g]. [smart] (key → position, see [ChannelOrder.rankAll]) is given in the default
+ * "provider" order: a country's sections are then grouped by network, English first; a whole country
+ * lists its sections in section order (News, Sports, …), each in that smart order.
+ */
+internal fun filterGroup(
+    channels: List<CatalogItem>, favs: Set<String>, g: String, smart: Map<String, Int> = emptyMap(),
+): List<CatalogItem> = when {
     g == GROUP_FAVORITES -> channels.filter { it.key in favs }
     g == GROUP_ALL -> channels
     g.startsWith(PROVIDER_PREFIX) -> g.removePrefix(PROVIDER_PREFIX).let { c -> channels.filter { c in it.categories } }
     g.startsWith(COUNTRY_PREFIX) -> {
         val idx = Countries.index(channels)
         val country = g.removePrefix(COUNTRY_PREFIX)
-        channels.filter { idx[it.key]?.country == country }
+        val list = channels.filter { idx[it.key]?.country == country }
+        if (smart.isEmpty()) list else {
+            val subOrder = HashMap<String, Int>()
+            Countries.subs(channels, country).forEachIndexed { i, s -> subOrder[s] = i }
+            list.sortedWith(
+                compareBy<CatalogItem>(
+                    { idx[it.key]?.sub?.let { s -> subOrder[s] } ?: Int.MAX_VALUE },
+                    { smart[it.key] ?: Int.MAX_VALUE },
+                ),
+            )
+        }
     }
     g.startsWith(SPORT_PREFIX) -> {
         val idx = Countries.index(channels)
         val country = g.removePrefix(SPORT_PREFIX).substringBefore(SUB_SEP)
         val sp = g.substringAfterLast(SUB_SEP)
-        channels.filter { idx[it.key]?.let { p -> p.country == country && p.sport == sp } == true }
+        smartSorted(channels.filter { idx[it.key]?.let { p -> p.country == country && p.sport == sp } == true }, smart)
     }
     g.startsWith(SUB_PREFIX) -> {
         val idx = Countries.index(channels)
         val country = g.removePrefix(SUB_PREFIX).substringBefore(SUB_SEP)
         val s = g.substringAfter(SUB_SEP)
-        channels.filter { idx[it.key]?.let { p -> p.country == country && p.sub == s } == true }
+        smartSorted(channels.filter { idx[it.key]?.let { p -> p.country == country && p.sub == s } == true }, smart)
     }
     else -> channels.filter { it.genres.firstOrNull() == g }
 }
+
+private fun smartSorted(list: List<CatalogItem>, smart: Map<String, Int>): List<CatalogItem> =
+    if (smart.isEmpty()) list else list.sortedBy { smart[it.key] ?: Int.MAX_VALUE }
 
 /** Offline channels are left out of every group except Favorites. */
 internal fun applyHidden(list: List<CatalogItem>, g: String, hidden: Set<String>): List<CatalogItem> =
@@ -313,6 +335,8 @@ internal class LiveController(private val vm: AppViewModel) {
     var favs: Set<String> = emptySet()
     var shown: List<CatalogItem> = emptyList()
     var byNumber: Map<Int, CatalogItem> = emptyMap()
+    /** Smart network order (key → position), empty unless the ⇅ Order is "Provider". */
+    var smart: Map<String, Int> = emptyMap()
     /** Settings → "Hide channels that don't work". */
     var hideDead: Boolean = false
 
@@ -353,7 +377,7 @@ internal class LiveController(private val vm: AppViewModel) {
             LiveMemory.group = g
         }
         if (enterList) {
-            val list = applyHidden(filterGroup(channels, favs, g), g, hiddenNow())
+            val list = applyHidden(filterGroup(channels, favs, g, smart), g, hiddenNow())
             pendingFocus = (list.firstOrNull { it.key == LiveMemory.focusKey } ?: list.firstOrNull())?.key
         }
     }
@@ -410,6 +434,25 @@ internal class LiveController(private val vm: AppViewModel) {
         LiveMemory.focusKey = ch.key
         instantKey = ch.key
         pendingFocus = ch.key
+    }
+
+    /**
+     * Wrap-around in the channel list: Up on the first channel jumps to the last, Down on the last row
+     * (the "Show hidden channels" row when there is one) jumps to the first. Only a fresh press wraps;
+     * holding the key stops at the end. Left/Right are never touched.
+     */
+    fun wrapChannels(e: KeyEvent, list: List<CatalogItem>, hasToggleRow: Boolean): Boolean {
+        if (e.type != KeyEventType.KeyDown || list.isEmpty()) return false
+        val up = e.key == Key.DirectionUp
+        val down = e.key == Key.DirectionDown
+        if (!up && !down) return false
+        val cur = rowFocusKey ?: return false
+        val atTop = up && cur == list.first().key
+        val atBottom = down && cur == (if (hasToggleRow) HIDDEN_TOGGLE_KEY else list.last().key)
+        if (!atTop && !atBottom) return false
+        if (e.nativeKeyEvent.repeatCount > 0) return true
+        pendingFocus = if (atTop) list.last().key else list.first().key
+        return true
     }
 
     /** Where focus goes when it enters the channel list: the remembered channel, else the first visible row. */

@@ -33,8 +33,9 @@ internal data class HealthFile(val marks: Map<String, HealthMark> = emptyMap())
  *
  * Nothing is scanned in the background: the full-screen player and the Live TV preview report how
  * a channel actually played ([recordFailure] when it could not start after every retry/source,
- * [recordSuccess] after 10 s of playback). A channel with 2+ consecutive failures in the last
- * 3 days is "dead"; 24 h after its last failure it counts as alive again so it can recover.
+ * [recordSuccess] after 10 s of playback). A channel that failed once (after all its retries and
+ * sources) is "dead"; 24 h after its last failure it counts as alive again so it can recover.
+ * Connection-limit / forbidden answers ([REFUSED_CODES]) and having no network never count.
  * The only active check is [startCheck], run by hand for one group, one channel at a time.
  *
  * Marks are kept per playlist in a small JSON file (only failing channels are stored).
@@ -311,7 +312,8 @@ class ChannelHealth(private val context: Context) {
 
     private companion object {
         const val FILE_PREFIX = "health_"
-        const val DEAD_AFTER = 2
+        /** One failure after every retry and source is enough: dead channels are of no interest at all. */
+        const val DEAD_AFTER = 1
         const val WINDOW_MS = 3 * 86_400_000L
         const val RETRY_AFTER_MS = 86_400_000L
         const val MAX_MARKS = 4_000

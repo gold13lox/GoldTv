@@ -52,6 +52,65 @@ object Normalizer {
         return Parsed(s, year, season, episode)
     }
 
+    // ---- live channels: extra clean-up so copies of one channel merge into one row ----
+
+    /** Small superscript quality marks providers put on channel names: "ᴴᴰ", "ᶠᴴᴰ", "ᵁᴴᴰ", "ᴿᴬᵂ", "⁶⁰ᶠᵖˢ". */
+    private val superscriptRe = Regex("[\\u1D2C-\\u1D6A\\u1D9C-\\u1DBF\\u2070-\\u209F\\u00B2\\u00B3\\u00B9\\u02B0-\\u02B8\\u02E0-\\u02E4]+")
+    // "CA:TSN 1", "CA ▎ TSN 1", "US• CNN", "UK » BBC One" (country code + any separator, even without a space).
+    private val liveCountryPrefixRe = Regex(
+        """^\s*(?:CA|CAN|CDN|US|USA|UK|GB|IE|AU|NZ|EN|ENG)\s*[:|▎│┃⎮•·»>–—\-]+\s*""",
+    )
+    // "TSN 1 (CA)", "CNN [US]", "BBC One |UK|" at the end.
+    private val liveCountrySuffixRe = Regex("""\s*[(\[|]\s*(?:CA|CAN|CDN|US|USA|UK|GB|EN|ENG)\s*[)\]|]\s*$""")
+    // "Backup 2", "(Alt)", "B/U", "VIP", "LQ", "HQ" at the end: another copy of the same channel.
+    private val liveCopyTagRe = Regex(
+        """(?i)[\s(\[|]*(?<![a-z0-9])(?:backup|back up|b/u|alt|alternate|alternative|raw|vip|lq|hq|hd\+|fhd\+)(?![a-z])\s*\d{0,2}\s*[)\]|]*\s*$""",
+    )
+    private val trailingPlusRe = Regex("""\s+\+$""")
+    // "SN1", "SN East", "SN 360": Sportsnet's short name, so it merges with "Sportsnet ONE" / "Sportsnet East".
+    private val sportsnetShortRe = Regex("""(?i)^SN\s?(1|ONE|360|EAST|WEST|ONTARIO|PACIFIC|WORLD)(?![A-Za-z0-9])""")
+    private val sportsnetNames = mapOf(
+        "1" to "ONE", "one" to "ONE", "360" to "360", "east" to "East", "west" to "West",
+        "ontario" to "Ontario", "pacific" to "Pacific", "world" to "World",
+    )
+
+    // A quality tag at the very end ("… Backup 2 HD"): peeled off first so the copy tag before it is found.
+    private val trailingQualityRe = Regex(
+        """(?i)[\s(\[|]*(?<![a-z0-9])(?:4k|uhd|fhd|hd|sd|hevc|h\.?26[45]|1080[pi]?|720p?|2160p?|[56]0 ?fps|hdr)(?![a-z0-9])[)\]|]*\s*$""",
+    )
+
+    private fun liveTidy(text: String): String {
+        var s = text
+        repeat(4) {
+            s = trailingQualityRe.replace(s, "")
+            s = liveCountrySuffixRe.replace(s, "")
+            s = liveCopyTagRe.replace(s, "")
+            s = s.trim().trimEnd('-', '|', ':', '–', '•', ' ').replace(trailingPlusRe, "").trim()
+        }
+        s = noiseRe.replace(s, " ")
+        s = emptyBracketsRe.replace(s, " ")
+        return spacesRe.replace(s, " ").trim().trimEnd('-', '|', ':', '–', '•', ' ').replace(trailingPlusRe, "").trim()
+    }
+
+    /**
+     * Name of a live channel with copy/quality/country tags removed, so "CA: TSN 1 HD", "TSN1 FHD",
+     * "TSN 1 (Backup)" and "|CA| TSN 1 Backup 2" all end up as one channel with several sources.
+     * East/West, +1 and numbers are kept (those are different channels). [raw] is the provider's name.
+     */
+    fun liveTitle(raw: String): String {
+        // Tags first, on the raw name: parse() would drop "Backup" but leave its number behind.
+        val pre = liveTidy(raw.replace('_', ' ').replace(superscriptRe, " "))
+        val parsed = parse(pre.ifBlank { raw }).title
+        var s = parsed
+        repeat(2) { s = liveCountryPrefixRe.replaceFirst(s, "") }
+        s = liveTidy(s)
+        sportsnetShortRe.find(s)?.let { m ->
+            val name = sportsnetNames[m.groupValues[1].lowercase()]
+            if (name != null) s = "Sportsnet $name" + s.substring(m.range.last + 1)
+        }
+        return if (s.any { it.isLetterOrDigit() }) s else parse(raw).title
+    }
+
     fun quality(title: String, category: String = ""): Quality {
         val q = qualityOf(title)
         return if (q != Quality.UNKNOWN) q else qualityOf(category)
@@ -85,7 +144,8 @@ object Normalizer {
             .trim()
 
     fun key(kind: Kind, title: String, year: Int?): String {
-        val t = simplify(title).removePrefix("the ").replace(" ", "")
+        // Live: "ESPN+" and "CNN +1" are channels of their own, not ESPN / CNN 1.
+        val t = simplify(if (kind == Kind.LIVE) title.replace("+", " plus ") else title).removePrefix("the ").replace(" ", "")
         return when (kind) {
             Kind.LIVE -> "live:$t"
             Kind.MOVIE -> "movie:$t:${year ?: ""}"
