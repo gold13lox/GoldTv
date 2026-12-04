@@ -109,25 +109,36 @@ internal fun timeText(t: Long): String = timeFormat.format(Date(t))
 private const val COUNTRY_PREFIX = "◉ "
 private const val SUB_PREFIX = "◦ "
 private const val SUB_SEP = " › "
+private const val SPORT_PREFIX = "· "
 
 internal fun countryGroup(country: String) = COUNTRY_PREFIX + country
 internal fun isCountryGroup(g: String) = g.startsWith(COUNTRY_PREFIX)
 internal fun countryOf(group: String): String? = when {
     group.startsWith(COUNTRY_PREFIX) -> group.removePrefix(COUNTRY_PREFIX)
     group.startsWith(SUB_PREFIX) -> group.removePrefix(SUB_PREFIX).substringBefore(SUB_SEP)
+    group.startsWith(SPORT_PREFIX) -> group.removePrefix(SPORT_PREFIX).substringBefore(SUB_SEP)
     else -> null
 }
 
 /** True when the playlist's categories say which country channels are from. */
 internal fun hasCountries(channels: List<CatalogItem>): Boolean = Countries.countries(channels).size >= 2
 
-internal fun countryGroups(channels: List<CatalogItem>, expanded: String?): List<String> {
+/** A section that opens into a further level ("Sports" → Hockey, Basketball…). */
+internal fun hasSportsLevel(g: String) = g.startsWith(SUB_PREFIX) && g.substringAfter(SUB_SEP) == "Sports"
+internal fun isSectionGroup(g: String) = g.startsWith(SUB_PREFIX)
+
+internal fun countryGroups(channels: List<CatalogItem>, expanded: String?, sportsOpen: Boolean = false): List<String> {
     val out = ArrayList<String>()
     out += GROUP_FAVORITES
     out += GROUP_ALL
     for (c in Countries.countries(channels)) {
         out += countryGroup(c)
-        if (c == expanded) Countries.subs(channels, c).forEach { s -> out += SUB_PREFIX + c + SUB_SEP + s }
+        if (c == expanded) Countries.subs(channels, c).forEach { s ->
+            out += SUB_PREFIX + c + SUB_SEP + s
+            if (s == "Sports" && sportsOpen) {
+                Countries.sports(channels, c).forEach { sp -> out += SPORT_PREFIX + c + SUB_SEP + "Sports" + SUB_SEP + sp }
+            }
+        }
     }
     return out
 }
@@ -141,6 +152,10 @@ private fun countryCounts(channels: List<CatalogItem>, favs: Set<String>, expand
         val p = idx[c.key] ?: continue
         val g = countryGroup(p.country)
         m[g] = (m[g] ?: 0) + 1
+        if (p.country == expanded && p.sport != null) {
+            val k = SPORT_PREFIX + p.country + SUB_SEP + "Sports" + SUB_SEP + p.sport
+            m[k] = (m[k] ?: 0) + 1
+        }
         if (p.country == expanded && p.sub.isNotBlank()) {
             val k = SUB_PREFIX + p.country + SUB_SEP + p.sub
             m[k] = (m[k] ?: 0) + 1
@@ -149,8 +164,11 @@ private fun countryCounts(channels: List<CatalogItem>, favs: Set<String>, expand
     return m
 }
 
-internal fun liveGroups(channels: List<CatalogItem>, showProvider: Boolean, byCountry: Boolean = false, expanded: String? = null): List<String> {
-    if (byCountry && hasCountries(channels)) return countryGroups(channels, expanded)
+internal fun liveGroups(
+    channels: List<CatalogItem>, showProvider: Boolean, byCountry: Boolean = false, expanded: String? = null,
+    sportsOpen: Boolean = false,
+): List<String> {
+    if (byCountry && hasCountries(channels)) return countryGroups(channels, expanded, sportsOpen)
     val auto = GenreClassifier.LIVE_GROUPS.filter { g -> channels.any { it.genres.firstOrNull() == g } }
     val provider = if (showProvider) channels.flatMap { it.categories }.distinct().sorted() else emptyList()
     return listOf(GROUP_FAVORITES, GROUP_ALL) + auto + provider.map { PROVIDER_PREFIX + it }
@@ -178,7 +196,8 @@ internal fun groupCounts(
 internal fun groupLabel(g: String): String = when {
     g == GROUP_FAVORITES -> "♥  Favorites"
     g.startsWith(COUNTRY_PREFIX) -> g.removePrefix(COUNTRY_PREFIX).let { "${Countries.flag(it)}  $it" }
-    g.startsWith(SUB_PREFIX) -> "      " + g.substringAfter(SUB_SEP)
+    g.startsWith(SUB_PREFIX) -> "      " + g.substringAfter(SUB_SEP) + if (hasSportsLevel(g)) "  ▸" else ""
+    g.startsWith(SPORT_PREFIX) -> "            " + g.substringAfterLast(SUB_SEP)
     g.startsWith(PROVIDER_PREFIX) -> g.removePrefix(PROVIDER_PREFIX)
     else -> g
 }
@@ -191,6 +210,12 @@ internal fun filterGroup(channels: List<CatalogItem>, favs: Set<String>, g: Stri
         val idx = Countries.index(channels)
         val country = g.removePrefix(COUNTRY_PREFIX)
         channels.filter { idx[it.key]?.country == country }
+    }
+    g.startsWith(SPORT_PREFIX) -> {
+        val idx = Countries.index(channels)
+        val country = g.removePrefix(SPORT_PREFIX).substringBefore(SUB_SEP)
+        val sp = g.substringAfterLast(SUB_SEP)
+        channels.filter { idx[it.key]?.let { p -> p.country == country && p.sport == sp } == true }
     }
     g.startsWith(SUB_PREFIX) -> {
         val idx = Countries.index(channels)
@@ -297,6 +322,15 @@ internal class LiveController(private val vm: AppViewModel) {
 
     /** Country opened with OK in the groups list (its News/Sports/… sections show underneath). */
     var expandedCountry by mutableStateOf(countryOf(LiveMemory.group))
+
+    /** Sports opened into Hockey / Basketball / Soccer… inside the open country. */
+    var sportsOpen by mutableStateOf(LiveMemory.group.startsWith("· "))
+
+    /** OK on "Sports": show its sports underneath (and its channels), or fold them away again. */
+    fun toggleSports(g: String) {
+        sportsOpen = !sportsOpen
+        selectGroup(g, enterList = false)
+    }
 
     /** OK on a country: open it (show its sections) or close it again. */
     fun toggleCountry(g: String) {

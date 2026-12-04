@@ -98,6 +98,7 @@ import app.reelbox.tv.ui.screens.live.Pane
 import app.reelbox.tv.ui.screens.live.applyHidden
 import app.reelbox.tv.ui.screens.live.channelNumbers
 import app.reelbox.tv.ui.screens.live.filterGroup
+import app.reelbox.tv.ui.screens.live.hasSportsLevel
 import app.reelbox.tv.ui.screens.live.isCountryGroup
 import app.reelbox.tv.ui.screens.live.hasCountries
 import app.reelbox.tv.ui.screens.live.countryOf
@@ -154,9 +155,10 @@ fun LiveTab(vm: AppViewModel) {
     val sortingCountries = byCountryWanted && !sortReady
     val byCountry = byCountryWanted && countriesFound
     val expanded = if (byCountry) ctrl.expandedCountry else null
-    val groups = remember(channels, showProvider, byCountry, expanded, sortingCountries) {
+    val sportsOpen = ctrl.sportsOpen
+    val groups = remember(channels, showProvider, byCountry, expanded, sortingCountries, sportsOpen) {
         // While countries are still being worked out, show just Favorites / All rather than flashing the type list.
-        if (sortingCountries) listOf(GROUP_FAVORITES, GROUP_ALL) else liveGroups(channels, showProvider, byCountry, expanded)
+        if (sortingCountries) listOf(GROUP_FAVORITES, GROUP_ALL) else liveGroups(channels, showProvider, byCountry, expanded, sportsOpen)
     }
     val counts = remember(channels, favs, showProvider, byCountry, expanded) { groupCounts(channels, favs, showProvider, byCountry, expanded) }
     val numbers = remember(channels) { channelNumbers(channels) }
@@ -343,7 +345,13 @@ private fun GroupsPane(
                 selected = g == selected,
                 registry = registry,
                 onFocused = { ctrl.focusedGroup = it },
-                onClick = { if (isCountryGroup(it)) ctrl.toggleCountry(it) else ctrl.selectGroup(it, enterList = true) },
+                onClick = {
+                    when {
+                        isCountryGroup(it) -> ctrl.toggleCountry(it)
+                        hasSportsLevel(it) -> ctrl.toggleSports(it)
+                        else -> ctrl.selectGroup(it, enterList = true)
+                    }
+                },
                 onLongClick = { ctrl.groupActionsFor = it },
             )
         }

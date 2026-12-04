@@ -55,6 +55,42 @@ internal object ChannelTypes {
         re("abc|cbs|nbc|fox|pbs|cw|the cw|mynetwork|ion|telemundo|univision|cbc|ctv|ctv2|global|citytv|city|cityt|omni|chch|cpac|tvo|knowledge|tele-quebec|tva|noovo|radio-canada|ici|bbc|itv|channel 4|channel 5|rte|virgin media|tg4") to "Networks & Locals",
     )
 
+    const val GENERAL_SPORTS = "General sports"
+
+    private val sportRules: List<Pair<Regex, String>> = listOf(
+        re("nhl|hockey|khl|ahl|ohl|whl|chl|canucks|oilers|leafs|habs|flames|jets") to "Hockey",
+        re("nba|wnba|basketball|raptors|ncaab|march madness") to "Basketball",
+        re("mlb|baseball|blue jays") to "Baseball",
+        re("nfl|cfl|ncaaf|college football|american football|redzone|red zone") to "Football",
+        re("soccer|mls|premier league|epl|la ?liga|serie a|bundesliga|ligue 1|uefa|champions league|europa|fifa|world cup|concacaf|dazn football|tsn soccer|beinsport|bein sports?|sky sports football|football") to "Soccer",
+        re("ufc|boxing|wwe|aew|mma|wrestling|fight\\w*|pfl|bellator|dazn boxing") to "Fighting",
+        re("f1|formula 1|nascar|indycar|motogp|racing|motorsport|speed") to "Racing",
+        re("golf|pga|lpga") to "Golf",
+        re("tennis|atp|wta|wimbledon") to "Tennis",
+        re("cricket|ipl|willow") to "Cricket",
+        re("rugby") to "Rugby",
+        re("curling|ski|olympic|olympics") to "Winter & Olympics",
+    )
+
+    /** Which sport a Sports channel is mainly about; "football" means soccer outside the US and Canada. */
+    fun sport(category: String, name: String, country: String): String {
+        val n = norm(name)
+        val c = norm(category)
+        val northAmerica = country == "United States" || country == "Canada"
+        for (text in listOf(n, c)) {
+            if (text.isEmpty()) continue
+            for ((r, s) in sportRules) {
+                if (!r.containsMatchIn(text)) continue
+                if (s == "Soccer" && northAmerica && Regex("(?<![a-z])football(?![a-z])").containsMatchIn(text) &&
+                    !Regex("soccer|premier|epl|liga|serie|bundesliga|uefa|champions|mls|fifa").containsMatchIn(text)) {
+                    return "Football"
+                }
+                return s
+            }
+        }
+        return GENERAL_SPORTS
+    }
+
     private val punct = Regex("""[|:\[\]()]+""")
     private val spaces = Regex("""\s+""")
     private fun norm(s: String) = s.lowercase()

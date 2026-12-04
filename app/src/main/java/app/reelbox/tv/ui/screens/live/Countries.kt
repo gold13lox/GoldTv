@@ -8,7 +8,7 @@ import app.reelbox.tv.data.CatalogItem
  * or, failing that, from the channel name prefix ("US: CNN", "CA | CBC").
  */
 internal object Countries {
-    data class Place(val country: String, val sub: String)
+    data class Place(val country: String, val sub: String, val sport: String? = null)
 
     /** Shown first in the list; everything else keeps the provider's order. */
     private val PINNED = listOf("Canada", "United States")
@@ -117,7 +117,9 @@ internal object Countries {
         for (c in channels) {
             val raw = placeOf(c)
             val type = ChannelTypes.classify(raw?.sub.orEmpty(), c.title, c.genres.firstOrNull())
-            m[c.key] = Place(raw?.country ?: OTHER, type)
+            val country = raw?.country ?: OTHER
+            val sport = if (type == "Sports") ChannelTypes.sport(raw?.sub.orEmpty(), c.title, country) else null
+            m[c.key] = Place(country, type, sport)
         }
         return m
     }
@@ -141,6 +143,18 @@ internal object Countries {
     fun countries(channels: List<CatalogItem>): List<String> {
         index(channels)
         return lastOrder + if (lastHasOther && lastOrder.isNotEmpty()) listOf(OTHER) else emptyList()
+    }
+
+    /** Sports inside one country (Hockey, Basketball, Soccer…), A–Z with "General sports" last. */
+    fun sports(channels: List<CatalogItem>, country: String): List<String> {
+        val idx = index(channels)
+        val present = HashSet<String>()
+        for (c in channels) {
+            val p = idx[c.key] ?: continue
+            if (p.country == country && p.sport != null) present += p.sport
+        }
+        val g = ChannelTypes.GENERAL_SPORTS
+        return present.filter { it != g }.sortedBy { it.lowercase() } + if (g in present) listOf(g) else emptyList()
     }
 
     /** Channel types inside one country (News, Sports, Reality…), A–Z with "Other" last. */
