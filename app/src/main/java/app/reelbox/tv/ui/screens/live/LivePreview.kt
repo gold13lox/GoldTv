@@ -193,18 +193,17 @@ internal fun LivePreviewPane(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Follow the focused channel: dwell → wait for scrolling to settle → play muted → unmute when ready.
-    val scrolling = rememberUpdatedState(isListScrolling)
+    // Play only the channel picked with OK (or the one you came back from full screen / typed the number of);
+    // just moving over channels never starts a stream. Starts muted, sound comes in once it's playing.
+    @Suppress("UNUSED_VARIABLE") val scrolling = rememberUpdatedState(isListScrolling)
     val focused = ctrl.focused
-    LaunchedEffect(focused?.key, ctrl.previewNonce) {
-        val ch = focused ?: return@LaunchedEffect
+    val wanted = ctrl.previewTarget ?: focused?.takeIf { it.key == ctrl.instantKey }
+    LaunchedEffect(wanted?.key, ctrl.previewNonce) {
+        val ch = wanted ?: return@LaunchedEffect
         val alreadyOn = ch.key == ctrl.previewKey && status != PreviewStatus.ERROR && exo.playbackState != Player.STATE_IDLE
         if (!alreadyOn) {
-            if (ch.key != ctrl.instantKey) {
-                delay(PREVIEW_DWELL_MS)
-                snapshotFlow { scrolling.value() }.first { !it }
-            }
             ctrl.instantKey = null
+            ctrl.previewTarget = ch
             start(ch)
         }
         if (status == PreviewStatus.BLOCKED) return@LaunchedEffect
@@ -260,7 +259,7 @@ internal fun LivePreviewPane(
                 val overlay = when {
                     status == PreviewStatus.BLOCKED -> "VPN required"
                     status == PreviewStatus.ERROR -> "Preview unavailable"
-                    ctrl.previewKey == null -> if (focused == null) "Preview" else "…"
+                    ctrl.previewKey == null -> "Press OK to preview · OK again for full screen"
                     else -> null
                 }
                 if (overlay != null) {

@@ -127,7 +127,15 @@ fun LiveTab(vm: AppViewModel) {
     val state by Graph.store.state.collectAsState()
     val guide by Graph.epg.guide.collectAsState()
     val p = vm.profile
-    val channels = remember(catalog, p) { Graph.library.live(p) }
+    val order = state.settings.liveChannelOrder
+    val channels = remember(catalog, p, order) {
+        val list = Graph.library.live(p)
+        when (order) {
+            "number" -> list.sortedWith(compareBy<CatalogItem>({ it.number ?: Int.MAX_VALUE }))
+            "az" -> list.sortedBy { it.title.lowercase() }
+            else -> list
+        }
+    }
     val favs = p?.let { state.profileData[it.id]?.favorites }.orEmpty()
     val showProvider = state.settings.showProviderCategories
     val ctrl = remember(vm) { LiveController(vm) }
@@ -182,6 +190,11 @@ fun LiveTab(vm: AppViewModel) {
                 ctrl, groups, counts, group,
                 Modifier.width(150.dp).fillMaxHeight().background(GoldTokens.Panel.copy(alpha = 0.88f), GoldTokens.ShapeM),
                 modeLabel = if (countriesFound) (if (byCountry) "⇄  By type" else "⇄  By country") else null,
+                orderLabel = when (order) { "number" -> "⇅  Order: Number"; "az" -> "⇅  Order: A–Z"; else -> "⇅  Order: Provider" },
+                onToggleOrder = {
+                    val next = when (order) { "provider" -> "number"; "number" -> "az"; else -> "provider" }
+                    Graph.store.updateSettings { it.copy(liveChannelOrder = next) }
+                },
                 onToggleMode = {
                     val next = if (byCountry) "type" else "country"
                     Graph.store.updateSettings { it.copy(liveGroupMode = next) }
@@ -279,6 +292,8 @@ private fun GroupsPane(
     modifier: Modifier,
     modeLabel: String? = null,
     onToggleMode: () -> Unit = {},
+    orderLabel: String? = null,
+    onToggleOrder: () -> Unit = {},
 ) {
     val registry = remember { FocusRegistry() }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (groups.indexOf(selected) - 3).coerceAtLeast(0))
@@ -307,6 +322,9 @@ private fun GroupsPane(
     ) {
         if (modeLabel != null) {
             item(key = "__group_mode__") { ModeRow(modeLabel, onToggleMode) }
+        }
+        if (orderLabel != null) {
+            item(key = "__group_order__") { ModeRow(orderLabel, onToggleOrder) }
         }
         items(groups, key = { it }) { g ->
             GroupRow(
@@ -381,7 +399,7 @@ private fun ChannelsPane(
                         previewing = ctrl.previewKey == ch.key,
                         registry = registry,
                         onFocused = { ctrl.onChannelFocused(it) },
-                        onClick = { ctrl.play(it) },
+                        onClick = { ctrl.choose(it) },
                         onLongClick = { ctrl.openActions(it) },
                         offline = ch.key in dead,
                     )

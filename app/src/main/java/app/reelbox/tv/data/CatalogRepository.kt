@@ -397,7 +397,7 @@ class CatalogRepository(private val context: Context) {
         }
         episodeGroups.clear()
 
-        live.sortWith(compareBy<CatalogItem>({ it.number ?: Int.MAX_VALUE }, { it.title.lowercase() }))
+        // Live channels stay in the provider's own order (like TiviMate); Live TV can re-sort by number or A–Z.
         live.trimToSize(); movies.trimToSize(); series.trimToSize()
         return Catalog(live, movies, series, System.currentTimeMillis())
     }

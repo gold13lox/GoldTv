@@ -266,6 +266,8 @@ internal class LiveController(private val vm: AppViewModel) {
     var focused by mutableStateOf<CatalogItem?>(null)
     /** Channel the preview player is on. */
     var previewKey by mutableStateOf<String?>(null)
+    /** Channel picked with OK for the preview (moving over channels never starts one). */
+    var previewTarget by mutableStateOf<CatalogItem?>(null)
     /** Channel whose preview starts without the dwell delay (number jump, back from full screen). */
     var instantKey: String? = pendingFocus
     var pane by mutableStateOf(Pane.NONE)
@@ -310,6 +312,12 @@ internal class LiveController(private val vm: AppViewModel) {
     }
 
     fun openActions(ch: CatalogItem) { actionsFor = ch }
+
+    /** TiviMate-style OK: first press plays the channel in the preview, a second press goes full screen. */
+    fun choose(ch: CatalogItem) {
+        if (previewKey == ch.key || previewTarget?.key == ch.key) play(ch)
+        else previewTarget = ch
+    }
 
     /** Full screen through the normal (VPN-gated) play path; zapping follows the visible list. */
     fun play(ch: CatalogItem) {
