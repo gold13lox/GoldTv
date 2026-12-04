@@ -59,7 +59,11 @@ fun SettingsTab(vm: AppViewModel) {
     var editingSource by remember { mutableStateOf<Int?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 28.dp)) {
-        Text("Settings", style = MaterialTheme.typography.headlineMedium, color = GoldTokens.TextHi)
+        val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, color = GoldTokens.TextHi)
+            TvButton("Exit GoldTv", { activity?.finish() })
+        }
         UpdateSettings()
 
         // ---------------- Playlists ----------------

@@ -36,7 +36,15 @@ fun ReelboxApp(vm: AppViewModel = viewModel()) {
     ReelboxTheme(state.settings) {
         // Warm near-black with a soft gold light from the top-left corner (one static gradient, drawn once).
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).background(GoldTokens.glow)) {
-            BackHandler(enabled = vm.stack.size > 1) { vm.pop() }
+            // Back never closes the app (it's too easy to press by accident on a TV remote): it goes back a
+            // screen, then to Home; closing is Settings → Exit GoldTv.
+            BackHandler(enabled = true) {
+                when {
+                    vm.stack.size > 1 -> vm.pop()
+                    vm.current == Screen.Main && vm.tab != Tab.HOME -> vm.tab = Tab.HOME
+                    else -> vm.say("To close GoldTv, use Settings → Exit GoldTv")
+                }
+            }
             // key(): a new screen of the same type (movie → similar movie, player → catch-up player)
             // must get fresh state instead of reusing the previous one.
             val s = vm.current
