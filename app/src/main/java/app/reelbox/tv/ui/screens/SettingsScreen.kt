@@ -144,6 +144,8 @@ fun SettingsTab(vm: AppViewModel) {
         Choices(listOf(false to "No, just tidy groups", true to "Yes"), s.showProviderCategories) { v -> set { it.copy(showProviderCategories = v) } }
 
         // ---------------- Metadata ----------------
+        // [smooth-playback-settings]
+        // [vpn-settings]
         Section("Ratings & artwork")
         Text(
             "Free keys: themoviedb.org (Settings → API) and omdbapi.com/apikey.aspx. Without them, the provider's info is used.",

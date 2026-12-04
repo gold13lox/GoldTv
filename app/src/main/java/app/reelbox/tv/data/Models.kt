@@ -213,6 +213,19 @@ data class AppSettings(
     val maxQuality: Quality = Quality.UHD,
     val liveFormat: String = "ts",
     val showProviderCategories: Boolean = false,
+    // Smooth playback (anti-lag)
+    /** "low" = fast zapping, small buffer; "balanced"; "max" = large buffer for flaky providers/VPN. */
+    val bufferPreset: String = "balanced",
+    /** "auto" | "hardware" | "software" video decoding. */
+    val decoderMode: String = "auto",
+    val frameRateMatching: Boolean = false,
+    val showStreamStats: Boolean = false,
+    /** Custom User-Agent sent to the provider; blank = app default. */
+    val userAgent: String = "",
+    // VPN (NordVPN or any other)
+    val showVpnBadge: Boolean = true,
+    /** Refuse to start playback while no VPN is active. */
+    val requireVpn: Boolean = false,
 )
 
 @Serializable

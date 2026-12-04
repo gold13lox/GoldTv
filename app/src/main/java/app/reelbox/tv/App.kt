@@ -24,5 +24,6 @@ class App : Application() {
         Graph.meta = MetadataRepo(this, Graph.store)
         Graph.epg = EpgRepo(this)
         Graph.library = Library(Graph.catalog, Graph.meta, Graph.store)
+        app.reelbox.tv.net.NetworkMonitor.start(this)
     }
 }
