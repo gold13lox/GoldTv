@@ -165,7 +165,7 @@ fun SettingsTab(vm: AppViewModel) {
 
         Section("About")
         Text(
-            "Reelbox 0.1 · Free, open source, no ads, no tracking, no account. Reelbox includes no channels or content: it plays the playlists you add.",
+            "GoldTv 0.1 · Free, open source, no ads, no tracking, no account. GoldTv includes no channels or content: it plays the playlists you add.",
             color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp,
         )
         VSpace(60.dp)

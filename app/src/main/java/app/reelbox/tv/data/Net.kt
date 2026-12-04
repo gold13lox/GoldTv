@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit
  *    connection is noticed quickly. Most IPTV panels are plain http and use HTTP/1.1 anyway.
  */
 object Net {
-    const val DEFAULT_USER_AGENT = "Reelbox/0.1 (Linux; Android TV)"
+    const val DEFAULT_USER_AGENT = "GoldTv/0.1 (Linux; Android TV)"
 
     /** The custom User-Agent from Settings if set, else [DEFAULT_USER_AGENT]. */
     val USER_AGENT: String

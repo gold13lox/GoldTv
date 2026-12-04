@@ -71,7 +71,7 @@ object Recorder {
         // inexact alarm). Record the failure instead of crashing.
         runCatching {
             ContextCompat.startForegroundService(ctx, Intent(ctx, RecordingService::class.java).setAction("start").putExtra("id", id))
-        }.onFailure { setStatus(id, RecStatus.FAILED, "Android blocked the background start; open Reelbox before the show") }
+        }.onFailure { setStatus(id, RecStatus.FAILED, "Android blocked the background start; open GoldTv before the show") }
     }
 
     fun cancel(ctx: Context, id: String) {
@@ -121,7 +121,7 @@ class RecordingService : Service() {
         )
         val n = NotificationCompat.Builder(this, "rec")
             .setSmallIcon(android.R.drawable.presence_video_online)
-            .setContentTitle("Reelbox is recording")
+            .setContentTitle("GoldTv is recording")
             .setOngoing(true)
             .build()
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0

@@ -80,7 +80,7 @@ fun SetupScreen(vm: AppViewModel, onDone: (() -> Unit)? = null) {
         Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
             Text("Add your playlist", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text(
-                "Reelbox contains no channels or content. Bring your own Xtream Codes login or M3U link.",
+                "GoldTv contains no channels or content. Bring your own Xtream Codes login or M3U link.",
                 color = Color.White.copy(alpha = 0.6f), modifier = Modifier.padding(top = 6.dp, bottom = 18.dp),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

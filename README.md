@@ -1,7 +1,17 @@
-# Reelbox
+# GoldTv
 
-A free IPTV player for Android TV and Fire TV. No ads, no account, no tracking.
-**Reelbox contains no channels or content.** You bring your own Xtream Codes login or M3U playlist.
+A free, open-source IPTV player for Android TV and Fire TV, built to **not lag**: smart buffering, instant reconnects, and VPN-aware networking (works well with NordVPN). No ads, no account, no tracking.
+**GoldTv contains no channels or content.** You bring your own Xtream Codes login or M3U playlist.
+
+## Install on a Fire TV Stick (no computer needed)
+
+1. On the Fire TV: Settings → My Fire TV → Developer Options → allow **Apps from Unknown Sources** (or, on newer Fire OS, **Install unknown apps** → Downloader → On). If Developer Options is hidden: Settings → My Fire TV → About → click the device name 7 times.
+2. Install the free **Downloader** app from the Amazon Appstore.
+3. Open Downloader and enter:
+   `https://github.com/gold13lox/GoldTv/releases/download/latest/GoldTv.apk`
+4. Press **Install**. To update later, repeat step 3: the new version installs over the old one and keeps your settings.
+
+Every change pushed to this repo is built automatically by GitHub Actions; the newest APK is always on the [latest release](https://github.com/gold13lox/GoldTv/releases/tag/latest).
 
 Version 0.1 · Kotlin · Jetpack Compose · Media3/ExoPlayer
 
@@ -48,7 +58,7 @@ Version 0.1 · Kotlin · Jetpack Compose · Media3/ExoPlayer
 
 ---
 
-## Build and install (Windows 11)
+## Build it yourself (Windows 11)
 
 You need **Android Studio** (free): https://developer.android.com/studio . Run the installer and keep the default options.
 
@@ -90,12 +100,12 @@ Add them during setup or later under Settings → Ratings & artwork. Without the
 
 ## Status: please read
 
-This version has been reviewed line by line but **not yet compiled** (no Android SDK was available where it was written). The logic for title cleaning, genres, search and M3U parsing was compiled and tested; the Android screens were not. Android Studio may flag errors on the first build. Paste them back into the chat and they'll get fixed.
+The app compiles and is built automatically on GitHub, but it is early (0.1) and hasn't had much real-world testing yet. Please open an issue if something breaks.
 
 Known limits in 0.1:
 - **Skip intro is learned, not detected.** Mark the intro once per show (☰ → Skip intro & credits). Automatic detection (audio fingerprinting) is on the roadmap.
 - **Pausing live TV** works on HLS streams and on channels with catch-up (Start over). A local rewind buffer for plain `.ts` streams isn't built yet.
-- **Scheduled recordings** on Android 12+ (Google TV) may be blocked by Android if Reelbox is fully closed. Fire TV (Fire OS 7/8) is fine.
+- **Scheduled recordings** on Android 12+ (Google TV) may be blocked by Android if GoldTv is fully closed. Fire TV (Fire OS 7/8) is fine.
 - **Multi-view**: cheaper sticks can usually decode only 2 HD streams at once.
 - English UI only so far.
 - Returning from a details page puts focus back on the left menu rather than the poster you came from.
