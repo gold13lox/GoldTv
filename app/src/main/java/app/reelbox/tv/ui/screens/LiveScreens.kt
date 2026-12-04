@@ -526,7 +526,11 @@ fun GuideTab(vm: AppViewModel) {
         lib.live(p).filter { guide.containsKey(it.key) && (group == "All" || it.genres.firstOrNull() == group) }
     }
     if (guide.isEmpty()) {
-        Centered(if (loading) "Loading TV guide…" else "No guide data. Add an EPG/XMLTV URL to your playlist under Settings → Playlists.")
+        val guideStatus by Graph.epg.status.collectAsState()
+        Centered(
+            if (loading) "Loading TV guide…"
+            else "No guide data. " + (guideStatus ?: "Add an EPG/XMLTV URL to your playlist under Settings → Playlists, then press Load TV guide now."),
+        )
         return
     }
 

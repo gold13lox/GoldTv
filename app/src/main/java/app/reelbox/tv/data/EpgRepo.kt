@@ -42,6 +42,8 @@ class EpgRepo(private val context: Context) {
     /** channel key → programmes sorted by start time (never overlapping duplicates). */
     val guide = MutableStateFlow<Map<String, List<Programme>>>(emptyMap())
     val loading = MutableStateFlow(false)
+    /** Last result in plain words, shown in Settings and on the TV Guide ("Couldn't download…", "Matched 812 channels"). */
+    val status = MutableStateFlow<String?>(null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
@@ -116,6 +118,9 @@ class EpgRepo(private val context: Context) {
                 Net.open(url).use { resp -> parse(resp.body!!.byteStream(), channels, ctx) }
             }
             ctx.ensureActive()
+            status.value = if (result.isEmpty())
+                "The guide downloaded, but none of its channels matched your playlist's channels. Ask your provider for the guide link that goes with this playlist."
+            else "Guide loaded for ${result.size} channels at ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())}."
             if (result.isEmpty() && guide.value.isNotEmpty() && loadedUrl == url) return // keep what we had
             val now = System.currentTimeMillis()
             guide.value = result
@@ -127,7 +132,14 @@ class EpgRepo(private val context: Context) {
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            // Guide is optional; keep whatever we had.
+            // Guide is optional; keep whatever we had, but say what went wrong.
+            val m = t.message.orEmpty()
+            status.value = when {
+                m.contains("HTTP", true) || Regex("""\b[45]\d\d\b""").containsMatchIn(m) -> "Couldn't download the guide ($m). Check the link."
+                t is java.net.UnknownHostException -> "Couldn't reach the guide's server. Check the link (and NordVPN)."
+                t is java.net.SocketTimeoutException -> "The guide's server took too long to answer. Try again later."
+                else -> "Couldn't read the guide: ${m.ifBlank { t.javaClass.simpleName }.take(120)}"
+            }
         } finally {
             loading.value = false
         }

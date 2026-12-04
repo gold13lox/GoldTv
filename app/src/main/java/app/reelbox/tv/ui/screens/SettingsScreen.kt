@@ -107,6 +107,12 @@ fun SettingsTab(vm: AppViewModel) {
                     Field("EPG / XMLTV URL (leave empty to use the provider's)", src.epgUrl, KeyboardType.Uri) { url ->
                         Graph.store.update { st -> st.copy(sources = st.sources.mapIndexed { j, x -> if (j == i) x.copy(epgUrl = url.trim()) else x }) }
                     }
+                    val guideLoading by Graph.epg.loading.collectAsState()
+                    val guideStatus by Graph.epg.status.collectAsState()
+                    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvButton(if (guideLoading) "Loading guide…" else "Load TV guide now", { if (!guideLoading) vm.reloadGuide() })
+                        Text(guideStatus ?: "", Modifier.weight(1f), color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp, maxLines = 3)
+                    }
                 }
             }
         }

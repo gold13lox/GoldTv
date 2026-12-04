@@ -275,4 +275,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             reset(Screen.Main)
         }
     }
+
+    /** Download the TV guide again right now (after changing the guide link in Settings). */
+    fun reloadGuide() {
+        val src = store.state.value.source ?: return
+        val live = Graph.catalog.catalog.value.live
+        val url = src.epgUrl.ifBlank { if (src.type == SourceType.XTREAM) XtreamClient(src).xmltvUrl() else "" }
+        if (url.isBlank()) { say("No guide link set for this playlist"); return }
+        say("Loading TV guide…")
+        viewModelScope.launch { Graph.epg.load(url, live, force = true) }
+    }
 }
