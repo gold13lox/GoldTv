@@ -77,7 +77,7 @@ button{background:#e50914;border:0;font-weight:600}label{font-size:14px;color:#a
 </style></head><body>$body</body></html>"""
 
     companion object {
-        private const val FORM = """<h2>Reelbox</h2><form method="post">
+        private const val FORM = """<h2>GoldTv</h2><form method="post">
 <label>Type</label><select name="type" onchange="x.style.display=this.value=='xtream'?'block':'none';m.style.display=this.value=='m3u'?'block':'none'">
 <option value="xtream">Xtream Codes</option><option value="m3u">M3U link</option></select>
 <label>Name</label><input name="name" value="My playlist">

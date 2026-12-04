@@ -1,5 +1,7 @@
 package app.reelbox.tv.player
 
+import android.os.Build
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -22,11 +24,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,11 +55,32 @@ import app.reelbox.tv.MainActivity
 import app.reelbox.tv.data.SkipMarks
 import app.reelbox.tv.data.TrackPref
 import app.reelbox.tv.data.WatchEntry
+import app.reelbox.tv.net.NetworkMonitor
+import app.reelbox.tv.net.VpnGate
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.PlayRequest
 import app.reelbox.tv.ui.components.Focusable
 import app.reelbox.tv.ui.components.VSpace
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+/** Errors where retrying the same URL can't help: go straight to another source. */
+private val FATAL_ERRORS = setOf(
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+    PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -65,6 +90,8 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     val store = Graph.store
     val settings = store.state.value.settings
     val profileId = vm.profile?.id ?: "default"
+    val live = initial.isLive
+    val preset = settings.bufferPreset
 
     var req by remember { mutableStateOf(initial) }
     var variantIndex by remember { mutableIntStateOf(0) }
@@ -80,10 +107,35 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     var errorText by remember { mutableStateOf<String?>(null) }
     var tracksVersion by remember { mutableIntStateOf(0) }
     val rebuffers = remember { ArrayDeque<Long>() }
+    val wasReady = remember { booleanArrayOf(false) }
     val playerViewRef = remember { arrayOfNulls<PlayerView>(1) }
     val panelFocus = remember { FocusRequester() }
 
-    val player = remember { PlayerFactory.build(ctx, settings) }
+    // ---- smooth playback / self-heal state ----
+    var reconnects by remember { mutableIntStateOf(0) }
+    var healing by remember { mutableStateOf(false) }
+    var waitingForNet by remember { mutableStateOf(false) }
+    /** "Only play when VPN is on" and the VPN is down: playback stopped until it's back. */
+    var vpnBlocked by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(settings.showStreamStats) }
+    var loadedUrl by remember { mutableStateOf("") }
+    var altFormatTried by remember { mutableStateOf(false) }
+    var wrappedSources by remember { mutableStateOf(false) }
+    var lastResumeAt by remember { mutableLongStateOf(0L) }
+    val healJob = remember { arrayOfNulls<Job>(1) }
+    val scope = rememberCoroutineScope()
+    val online by NetworkMonitor.online.collectAsState()
+
+    val stats = remember { StreamStats() }
+    val player = remember {
+        PlayerFactory.build(ctx, settings, if (live) PlayerFactory.Mode.LIVE else PlayerFactory.Mode.VOD, stats)
+    }
+    val watchdog = remember { StallWatchdog(live, preset) }
+
+    fun now(): Long = SystemClock.elapsedRealtime()
+
+    // NetworkMonitor can't see the network on API 22 (Fire OS 5): never hold playback back on it there.
+    fun offlineNow(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !NetworkMonitor.online.value
 
     fun showBanner(text: String) { banner = text; bannerAt = System.currentTimeMillis() }
 
@@ -106,11 +158,16 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         }
     }
 
-    fun load(index: Int, startMs: Long) {
+    fun load(index: Int, startMs: Long, urlOverride: String? = null) {
         val v = req.variants.getOrNull(index)
         if (v == null) { errorText = "No playable source for this title. Press Back."; return }
+        healJob[0]?.cancel()
+        // Xtream live: use the format chosen in Settings even if the playlist wasn't reloaded.
+        val url = urlOverride ?: if (req.isLive) PlayerFactory.liveUrlFor(v.url, settings.liveFormat) else v.url
         variantIndex = index
+        loadedUrl = url
         errorText = null
+        wasReady[0] = false
         val pref = req.showKey?.let { store.data(profileId).trackPrefs[it] }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .clearOverrides()
@@ -118,9 +175,28 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             .setPreferredTextLanguage(pref?.subtitleLang)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, pref?.subtitlesOff == true)
             .build()
-        player.setMediaItem(PlayerFactory.mediaItem(v.url), startMs)
+        val item = PlayerFactory.mediaItem(url, req.isLive, preset)
+        // Live starts at its default position (a safe distance behind the live edge), never at 0.
+        if (req.isLive) player.setMediaItem(item) else player.setMediaItem(item, startMs)
+        if (vpnBlocked) return // starts when the VPN is back
         player.prepare()
         player.playWhenReady = true
+        watchdog.onLoad(now())
+    }
+
+    /** Fresh connection to the same source: live jumps back to the live edge, VOD keeps its position. */
+    fun reconnect() {
+        if (vpnBlocked) return
+        if (loadedUrl.isEmpty()) { load(variantIndex, req.startMs); return }
+        healJob[0]?.cancel()
+        errorText = null
+        healing = true
+        wasReady[0] = false
+        val item = PlayerFactory.mediaItem(loadedUrl, req.isLive, preset)
+        if (req.isLive) player.setMediaItem(item) else player.setMediaItem(item, player.currentPosition.coerceAtLeast(0L))
+        player.prepare()
+        player.playWhenReady = true
+        watchdog.onLoad(now())
     }
 
     /** Broken or stuttering source → try the next copy of the same title, keeping the position. */
@@ -132,6 +208,79 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         val q = req.variants[next].quality.label.ifEmpty { "another" }
         showBanner("$reason – switched to $q source")
         return true
+    }
+
+    /** Next source, then the same channel in the other format (ts ↔ m3u8), then the first source once more. */
+    fun switchSource(reason: String): Boolean {
+        if (nextSource(reason)) return true
+        if (req.isLive && !altFormatTried) {
+            val alt = PlayerFactory.alternateLiveUrl(loadedUrl)
+            if (alt != null) {
+                altFormatTried = true
+                load(variantIndex, 0L, alt)
+                showBanner("$reason – trying ${if (PlayerFactory.isHls(alt)) "HLS" else "MPEG-TS"} instead")
+                return true
+            }
+        }
+        if (req.variants.size > 1 && !wrappedSources) {
+            wrappedSources = true
+            load(0, if (req.isLive) 0L else player.currentPosition)
+            showBanner("$reason – retrying the first source")
+            return true
+        }
+        return false
+    }
+
+    fun giveUp(detail: String?) {
+        healJob[0]?.cancel()
+        healing = false
+        player.stop()
+        errorText = (if (req.isLive) "This channel isn't responding right now." else "Can't play this right now.") +
+            (detail?.let { " ($it)" } ?: "") + "\nOK = try again   ·   Back = leave"
+    }
+
+    /** One step up the recovery ladder: reconnect → other source → give up (bounded by StallWatchdog). */
+    fun heal(reason: String, fatal: Boolean = false, detail: String? = null) {
+        if (errorText != null || vpnBlocked) return
+        if (offlineNow()) { waitingForNet = true; return }
+        when (watchdog.nextStep(fatal)) {
+            StallWatchdog.Action.RECONNECT -> reconnect()
+            StallWatchdog.Action.SWITCH_SOURCE -> if (!switchSource(reason)) {
+                if (fatal) giveUp(detail ?: reason) else reconnect()
+            }
+            StallWatchdog.Action.GIVE_UP -> giveUp(detail ?: reason)
+        }
+        reconnects = watchdog.totalReconnects
+    }
+
+    fun scheduleHeal(reason: String, fatal: Boolean, detail: String?, delayMs: Long) {
+        healJob[0]?.cancel()
+        healJob[0] = scope.launch {
+            delay(delayMs)
+            heal(reason, fatal, detail)
+        }
+    }
+
+    /** OK on the error message: start over with a clean slate. */
+    fun retryNow() {
+        watchdog.forgive(now())
+        altFormatTried = false
+        wrappedSources = false
+        load(0, if (req.isLive) 0L else player.currentPosition.coerceAtLeast(0L))
+    }
+
+    /** Wi-Fi / VPN came back or switched: reconnect right away instead of waiting for timeouts. */
+    fun resumeAfterNetwork() {
+        val t = now()
+        if (t - lastResumeAt < 3_000) return
+        lastResumeAt = t
+        waitingForNet = false
+        if (errorText != null || vpnBlocked) return
+        watchdog.forgive(t) // the outage wasn't the stream's fault
+        // Live: the old socket is dead, jump back in at the live edge. VOD: only if it actually stopped
+        // (failed while offline → IDLE, or stuck buffering); otherwise it keeps playing from its buffer.
+        val state = player.playbackState
+        if (req.isLive || state == Player.STATE_IDLE || state == Player.STATE_BUFFERING) reconnect()
     }
 
     fun playNextEpisode() {
@@ -172,6 +321,10 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     // ---- (re)load whenever the request changes: first open, next episode, channel zap ----
     LaunchedEffect(req) {
         rebuffers.clear()
+        altFormatTried = false
+        wrappedSources = false
+        healing = false
+        watchdog.forgive(now())
         load(0, req.startMs)
         if (req.isLive) {
             val (now, next) = Graph.epg.nowAndNext(req.itemKey)
@@ -181,27 +334,38 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
 
     // ---- player events ----
     DisposableEffect(player) {
-        var wasReady = false
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                if (!nextSource("Stream failed")) {
-                    errorText = "Can't play this stream (${error.errorCodeName}). Press Back."
+                if (vpnBlocked) return
+                // HLS fell behind the live window: jump back to the live edge, no fuss.
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && watchdog.noteBehindLiveWindow(now())) {
+                    reconnects = watchdog.totalReconnects
+                    healing = true
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    player.playWhenReady = true
+                    watchdog.onLoad(now())
+                    return
                 }
+                // No network: wait for it to come back (NetworkMonitor), don't burn through sources.
+                if (offlineNow()) { waitingForNet = true; return }
+                val fatal = error.errorCode in FATAL_ERRORS
+                scheduleHeal("Stream failed", fatal, error.errorCodeName, if (fatal) 0L else 750L)
             }
 
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
-                    Player.STATE_READY -> wasReady = true
-                    Player.STATE_BUFFERING -> if (wasReady) {
+                    Player.STATE_READY -> { wasReady[0] = true; healing = false }
+                    Player.STATE_BUFFERING -> if (wasReady[0]) {
                         val now = System.currentTimeMillis()
                         rebuffers.addLast(now)
                         while (rebuffers.isNotEmpty() && now - rebuffers.first() > 60_000) rebuffers.removeFirst()
-                        if (rebuffers.size >= 3) { rebuffers.clear(); wasReady = false; nextSource("Stream stuttering") }
+                        if (rebuffers.size >= 3) { rebuffers.clear(); wasReady[0] = false; nextSource("Stream stuttering") }
                     }
                     Player.STATE_ENDED -> {
                         if (req.episodeIndex >= 0 && settings.autoNextEpisode && !nextCancelled) playNextEpisode()
                         else if (!req.isLive) { saveProgress(); vm.pop() }
-                        else if (!nextSource("Stream ended")) load(variantIndex, 0L) // live: reconnect
+                        else heal("Stream ended") // live: the server closed the stream → reconnect (bounded)
                     }
                     else -> Unit
                 }
@@ -227,22 +391,81 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         player.addListener(listener)
         activity.keepScreenOn(true)
         onDispose {
+            healJob[0]?.cancel()
             saveProgress()
             player.removeListener(listener)
             player.release()
+            DisplayModeMatcher.restore(activity)
             activity.keepScreenOn(false)
         }
+    }
+
+    // ---- stall watchdog: reconnect silently, then fall over to another source, never sit on a frozen frame ----
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000)
+            if (errorText != null || vpnBlocked) continue
+            if (waitingForNet) {
+                if (!offlineNow()) resumeAfterNetwork()
+                continue
+            }
+            val reason = watchdog.check(player, now()) ?: continue
+            if (offlineNow()) { waitingForNet = true; continue }
+            heal(reason)
+        }
+    }
+
+    // ---- network / VPN changes: drop dead sockets and reconnect at once ----
+    LaunchedEffect(Unit) {
+        NetworkMonitor.changes.collectLatest {
+            withContext(Dispatchers.IO) { PlayerFactory.onNetworkChanged() }
+            delay(1_200) // VPNs often flap for a moment while (re)connecting or switching server
+            if (offlineNow()) waitingForNet = true else resumeAfterNetwork()
+        }
+    }
+    // ---- "Only play when VPN is on": stop the moment the VPN drops, carry on when it's back ----
+    LaunchedEffect(Unit) {
+        VpnGate.blocked.collect { blocked ->
+            if (blocked && req.variants.any { VpnGate.isNetworkUrl(it.url) }) {
+                if (!vpnBlocked) {
+                    healJob[0]?.cancel()
+                    healing = false
+                    vpnBlocked = true
+                    saveProgress()
+                    player.stop() // keeps the item and position for the resume
+                }
+            } else if (vpnBlocked) {
+                vpnBlocked = false
+                lastResumeAt = now() // the network-change handler doesn't need to reconnect again
+                watchdog.forgive(now())
+                if (errorText == null) reconnect()
+            }
+        }
+    }
+    LaunchedEffect(online) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@LaunchedEffect
+        if (!online) waitingForNet = true
+        else if (waitingForNet) resumeAfterNetwork()
     }
 
     // ---- clock: position, progress saving, skip intro, next-episode countdown, banner timeout ----
     LaunchedEffect(Unit) {
         var tick = 0
+        var matchedFps = 0f
         while (true) {
             delay(500)
             position = player.currentPosition
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             if (++tick % 20 == 0) saveProgress()
             if (banner != null && System.currentTimeMillis() - bannerAt > 4_500) banner = null
+
+            if (settings.frameRateMatching) {
+                val fps = player.videoFormat?.frameRate ?: 0f
+                if (fps > 1f && abs(fps - matchedFps) > 0.01f) {
+                    matchedFps = fps
+                    DisplayModeMatcher.match(activity, fps)
+                }
+            }
 
             if (settings.autoSkipIntro && !autoSkipped && skipIntroWindow()) {
                 marks()?.introEndMs?.let { player.seekTo(it) }
@@ -274,8 +497,9 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                 }
                 return@handler false
             }
-            if (errorText != null && code == KeyEvent.KEYCODE_BACK) { if (down) vm.pop(); return@handler true }
             val ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+            if (errorText != null && code == KeyEvent.KEYCODE_BACK) { if (down) vm.pop(); return@handler true }
+            if (errorText != null && ok && !vpnBlocked) { if (down) retryNow(); return@handler true }
             // Next-episode overlay: OK = play now, Back = cancel
             if (nextCountdown != null) {
                 if (ok) { if (down) playNextEpisode(); return@handler true }
@@ -336,6 +560,9 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                     setShowNextButton(false)
                     setShowPreviousButton(false)
                     setShowSubtitleButton(true)
+                    // Keep the last picture during a reconnect instead of flashing black, with a spinner on top.
+                    setKeepContentOnPlayerReset(true)
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> controllerVisible = v == View.VISIBLE })
                     isFocusable = true
                     isFocusableInTouchMode = true
@@ -360,10 +587,36 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             }
         }
 
+        if (showStats) {
+            StreamStatsOverlay(player, stats, reconnects, Modifier.align(Alignment.TopEnd).padding(24.dp))
+        }
+
         banner?.let {
             Text(
                 it, Modifier.align(Alignment.TopCenter).padding(top = 32.dp).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(10.dp)).padding(horizontal = 20.dp, vertical = 10.dp),
                 fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        if (vpnBlocked) {
+            Text(
+                VpnGate.BLOCKED_MESSAGE,
+                Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(12.dp)).padding(24.dp),
+                fontWeight = FontWeight.SemiBold,
+            )
+        } else if (waitingForNet && errorText == null) {
+            Text(
+                "Waiting for connection…  playback resumes by itself",
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp)
+                    .background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(10.dp)).padding(horizontal = 20.dp, vertical = 10.dp),
+                fontWeight = FontWeight.SemiBold,
+            )
+        } else if (healing && errorText == null && !controllerVisible) {
+            Text(
+                "Reconnecting…",
+                Modifier.align(Alignment.BottomStart).padding(36.dp)
+                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
             )
         }
 
@@ -384,7 +637,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             }
         }
 
-        errorText?.let {
+        errorText?.takeIf { !vpnBlocked }?.let {
             Text(it, Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(12.dp)).padding(24.dp), color = Color(0xFFFF8A80))
         }
 
@@ -392,6 +645,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             OptionsPanel(
                 vm = vm, req = req, player = player, variantIndex = variantIndex, position = position, duration = duration,
                 tracksVersion = tracksVersion, focus = panelFocus,
+                statsOn = showStats,
                 onClose = { panelOpen = false },
                 onSource = { i -> load(i, if (req.isLive) 0L else player.currentPosition); panelOpen = false },
                 onMark = { kind ->
@@ -415,6 +669,17 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                 onTrackPref = { p ->
                     val k = req.showKey
                     if (k != null) store.updateProfile(profileId) { d -> d.copy(trackPrefs = d.trackPrefs + (k to p)) }
+                },
+                onToggleStats = {
+                    val on = !showStats
+                    showStats = on
+                    store.updateSettings { it.copy(showStreamStats = on) }
+                },
+                onReconnect = {
+                    panelOpen = false
+                    watchdog.forgive(now())
+                    reconnect()
+                    showBanner("Reconnecting…")
                 },
             )
         }
@@ -440,10 +705,13 @@ private fun OptionsPanel(
     duration: Long,
     tracksVersion: Int,
     focus: FocusRequester,
+    statsOn: Boolean,
     onClose: () -> Unit,
     onSource: (Int) -> Unit,
     onMark: (String) -> Unit,
     onTrackPref: (TrackPref) -> Unit,
+    onToggleStats: () -> Unit,
+    onReconnect: () -> Unit,
 ) {
     @Suppress("UNUSED_VARIABLE") val v = tracksVersion // recompose when tracks change
     val tracks = player.currentTracks
@@ -525,6 +793,10 @@ private fun OptionsPanel(
                 Option("Credits start here (${fmt(position)})", false, Modifier) { onMark("credits") }
                 Option("Clear saved marks", false, Modifier) { onMark("clear") }
             }
+
+            Header("Playback")
+            Option("Stream stats overlay", statsOn, Modifier) { onToggleStats() }
+            Option("Reconnect stream now", false, Modifier) { onReconnect() }
 
             VSpace(8.dp)
             Option("Close", false, Modifier) { onClose() }

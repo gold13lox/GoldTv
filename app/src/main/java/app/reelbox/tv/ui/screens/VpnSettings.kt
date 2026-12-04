@@ -35,8 +35,8 @@ private val VPN_TIPS = listOf(
     "Use the NordLynx protocol. It's the fastest and reconnects quickest.",
     "Pick a nearby server (Vancouver or Seattle in western Canada). Closer means less lag.",
     "Split tunneling lets you choose which apps use the VPN: handy to keep other apps off it, or to " +
-        "leave Reelbox out if your provider blocks VPN addresses (then switch off \"Only play when a VPN is on\").",
-    "If a stream lags or keeps buffering, try a different server. Reelbox drops old connections " +
+        "leave GoldTv out if your provider blocks VPN addresses (then switch off \"Only play when a VPN is on\").",
+    "If a stream lags or keeps buffering, try a different server. GoldTv drops old connections " +
         "and reconnects by itself when the VPN switches.",
 )
 
