@@ -30,6 +30,11 @@ class App : Application(), ImageLoaderFactory {
         Graph.epg = EpgRepo(this)
         Graph.library = Library(Graph.catalog, Graph.meta, Graph.store)
         Graph.health = ChannelHealth(this)
+        // Installs from before the gold redesign saved the old red default: switch those to gold once.
+        Graph.store.updateSettings { s ->
+            if (s.designVersion >= 1) s
+            else s.copy(accent = if (s.accent == 0xFFE50914) 0xFFF2C24B else s.accent, designVersion = 1)
+        }
         app.reelbox.tv.net.NetworkMonitor.start(this)
         app.reelbox.tv.data.Updater.start(this)
         app.reelbox.tv.data.PhoneRemoteServer.install(this)

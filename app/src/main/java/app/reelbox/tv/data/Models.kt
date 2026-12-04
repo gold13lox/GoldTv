@@ -208,6 +208,8 @@ data class AppSettings(
     val enrichInBackground: Boolean = true,
     // Appearance
     val accent: Long = 0xFFF2C24B, // GoldTv gold (ui.GOLD_ACCENT)
+    /** One-time look migrations already applied (1 = switched the old red default to gold). */
+    val designVersion: Int = 0,
     val cardScale: Float = 1f,
     val fontScale: Float = 1f,
     val fontFamily: String = "sans",
