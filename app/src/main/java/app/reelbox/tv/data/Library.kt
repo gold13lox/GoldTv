@@ -65,6 +65,45 @@ class Library(
         return m.imdb != null || m.rottenTomatoes != null || (m.tmdb != null && (m.tmdbVotes == 0 || m.tmdbVotes >= 50))
     }
 
+    // ---- language (English first, see [LanguageDetect]) ----
+
+    /** Provider-side language per title and per category name; cleared when the playlist changes. */
+    @Volatile private var langCatalog: Catalog? = null
+    private val providerLang = java.util.concurrent.ConcurrentHashMap<String, LanguageDetect.Signal>()
+    private val categoryLang = java.util.concurrent.ConcurrentHashMap<String, LanguageDetect.Signal>()
+
+    private fun providerLanguage(item: CatalogItem): LanguageDetect.Signal {
+        val c = catalog
+        if (langCatalog !== c) { providerLang.clear(); langCatalog = c }
+        providerLang[item.key]?.let { return it }
+        val raw = item.variants.map { it.rawName } +
+            (item.episodes.firstOrNull()?.variants?.map { it.rawName } ?: emptyList())
+        val s = LanguageDetect.provider(item.title, item.categories, raw) { cat ->
+            categoryLang[cat] ?: LanguageDetect.category(cat).also { categoryLang[cat] = it }
+        }
+        providerLang[item.key] = s
+        return s
+    }
+
+    /** English-language title (TMDB original language first, then the provider's tags, then the script of the title). */
+    fun isEnglish(item: CatalogItem): Boolean {
+        val m = meta.get(item.key)
+        return LanguageDetect.isEnglish(item.title, m?.originalLanguage, m?.spokenLanguages ?: emptyList(), providerLanguage(item))
+    }
+
+    /** Rating from a source with enough votes to trust: IMDb, or TMDB with ≥ 500 votes. */
+    private fun solidRating(m: Meta): Boolean =
+        (m.imdb != null && (m.imdbVotes == 0 || m.imdbVotes >= 3000)) || (m.tmdb != null && m.tmdbVotes >= 500)
+
+    /** Internationally acclaimed (Parasite, Amélie, Spirited Away…): shown in the main rows whatever the language. */
+    fun acclaimed(item: CatalogItem): Boolean {
+        val m = meta.get(item.key) ?: return false
+        return solidRating(m) && quality(item) >= 7.5
+    }
+
+    /** May appear in recommendation rows: English, or acclaimed in any language. Everything stays in search and the grid. */
+    fun recommendable(item: CatalogItem): Boolean = isEnglish(item) || acclaimed(item)
+
     // ---- parental filtering ----
 
     private val familyGenres = setOf("Animation", "Family", "Kids", "Anime")
@@ -185,7 +224,7 @@ class Library(
         val watched = store.data(profileId).history.keys
         val pool = (if (last.kind == Kind.SERIES) series(p) else movies(p)) + (if (last.kind == Kind.SERIES) movies(p) else series(p))
         val picks = pool.asSequence()
-            .filter { it.key != last.key && it.key !in watched }
+            .filter { it.key != last.key && it.key !in watched && recommendable(it) }
             .map { it to (genres(it).count { x -> x in g } * 2 + sortValue(it) / 2) }
             .filter { it.second >= 2.0 }
             .sortedByDescending { it.second }

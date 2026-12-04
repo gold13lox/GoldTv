@@ -31,8 +31,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Keys are optional: without them the provider's own info is used.
  */
 
-/** Bump when [Meta] gains fields that need a refetch from TMDB. */
-private const val META_SCHEMA = 2
+/** Bump when [Meta] gains fields that need a refetch from TMDB. 3 = spoken languages + IMDb votes. */
+private const val META_SCHEMA = 3
 
 class MetadataRepo(private val context: Context, private val store: UserStore) {
 
@@ -200,6 +200,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
             cast = cast, directors = directors,
             runtimeMin = d.int("runtime") ?: d["episode_run_time"].arr()?.firstOrNull()?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() },
             originalLanguage = d.str("original_language"),
+            spokenLanguages = d["spoken_languages"].arr()?.mapNotNull { it.obj()?.str("iso_639_1") } ?: emptyList(),
             seasons = d.int("number_of_seasons"),
             fetchedAt = System.currentTimeMillis(),
         )
@@ -209,9 +210,16 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
                 if (o != null) {
                     val rt = o["Ratings"].arr()?.mapNotNull { it.obj() }
                         ?.firstOrNull { it.str("Source") == "Rotten Tomatoes" }?.str("Value")?.removeSuffix("%")?.toIntOrNull()
-                    meta = meta.copy(imdb = o.dbl("imdbRating"), rottenTomatoes = rt)
+                    meta = meta.copy(
+                        imdb = o.dbl("imdbRating"), rottenTomatoes = rt,
+                        imdbVotes = o.str("imdbVotes")?.replace(",", "")?.toIntOrNull() ?: 0,
+                    )
                 }
             }
+        }
+        // A refetch (schema bump) must not lose IMDb / RT ratings when OMDb is over its daily limit.
+        if (meta.imdb == null) cache[item.key]?.takeIf { it.imdbId != null && it.imdbId == imdbId && it.imdb != null }?.let { old ->
+            meta = meta.copy(imdb = old.imdb, rottenTomatoes = meta.rottenTomatoes ?: old.rottenTomatoes, imdbVotes = old.imdbVotes)
         }
         return meta
     }
