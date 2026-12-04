@@ -126,9 +126,7 @@ private fun NavRail(vm: AppViewModel) {
                 Modifier.fillMaxWidth().background(if (focused) GoldTokens.focusFill(accent) else Color.Transparent).padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(30.dp).background(Color(p?.color ?: 0xFF555555), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-                    Text(p?.name?.take(1)?.uppercase() ?: "?", fontWeight = FontWeight.Bold, color = Color.White)
-                }
+                app.reelbox.tv.ui.components.ProfileAvatar(p, size = 30.dp, corner = 8.dp, letterSize = 14.sp)
                 Text(
                     p?.name ?: "", Modifier.padding(start = 10.dp), color = if (focused) GoldTokens.TextHi else GoldTokens.TextDim,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,

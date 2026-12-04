@@ -117,9 +117,7 @@ fun SettingsTab(vm: AppViewModel) {
         state.profiles.forEach { p ->
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(34.dp).background(Color(p.color), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-                        Text(p.name.take(1).uppercase(), fontWeight = FontWeight.Bold)
-                    }
+                    app.reelbox.tv.ui.components.ProfileAvatar(p, size = 34.dp, corner = 8.dp, letterSize = 15.sp)
                     Text(p.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                     TvButton(if (editing == p.id) "Done" else "Edit", { editing = if (editing == p.id) null else p.id })
                     if (state.profiles.size > 1) TvButton("Delete", {
@@ -172,6 +170,7 @@ fun SettingsTab(vm: AppViewModel) {
         LiveExtrasSettings()
         TraktSettings()
         PhoneRemoteSettings()
+        CrashSettings()
         Section("Ratings & artwork")
         Text(
             "Free keys: themoviedb.org (Settings → API) and omdbapi.com/apikey.aspx. Without them, the provider's info is used.",
@@ -204,6 +203,15 @@ private fun ProfileEditor(p: Profile) {
     fun upd(f: (Profile) -> Profile) = Graph.store.update { st -> st.copy(profiles = st.profiles.map { if (it.id == p.id) f(it) else it }) }
     Column(Modifier.padding(top = 10.dp)) {
         Box(Modifier.width(520.dp)) { Field("Name", p.name) { v -> upd { it.copy(name = v) } } }
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        Text(
+            "Photo: open the Phone remote page on your phone (Settings → Phone remote), tap Profiles, and pick a picture " +
+                "from your phone (Amazon Photos, Google Photos, your camera roll…).",
+            Modifier.padding(top = 6.dp), color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp,
+        )
+        if (p.avatar != null) {
+            Box(Modifier.padding(top = 6.dp)) { TvButton("Remove photo", { app.reelbox.tv.data.Avatars.remove(ctx, p.id) }) }
+        }
         Label("Kids profile (only family, animation and kids titles)")
         Choices(listOf(false to "Off", true to "On"), p.isKid) { v -> upd { it.copy(isKid = v) } }
         Label("Hide adult categories")

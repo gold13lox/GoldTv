@@ -59,9 +59,7 @@ fun ProfilesScreen(vm: AppViewModel) {
                         modifier = Modifier.size(130.dp).then(if (i == 0) Modifier.focusRequester(first) else Modifier),
                         shape = RoundedCornerShape(16.dp), focusScale = 1.1f,
                     ) {
-                        Box(Modifier.fillMaxSize().background(Color(p.color)), contentAlignment = Alignment.Center) {
-                            Text(p.name.take(1).uppercase(), fontSize = 56.sp, fontWeight = FontWeight.Black)
-                        }
+                        app.reelbox.tv.ui.components.ProfileAvatar(p, Modifier.fillMaxSize(), corner = 16.dp, letterSize = 56.sp)
                     }
                     VSpace(10.dp)
                     Text(p.name + (if (p.isKid) " · Kids" else "") + (if (!p.pin.isNullOrEmpty()) " 🔒" else ""), color = Color.White.copy(alpha = 0.8f))

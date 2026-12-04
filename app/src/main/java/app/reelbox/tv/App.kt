@@ -24,6 +24,7 @@ object Graph {
 class App : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        app.reelbox.tv.data.CrashReports.install(this)
         Graph.store = UserStore(this)
         Graph.catalog = CatalogRepository(this)
         Graph.meta = MetadataRepo(this, Graph.store)

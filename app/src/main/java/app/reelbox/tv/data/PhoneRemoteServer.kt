@@ -86,10 +86,12 @@ object PhoneRemoteServer {
 
     // Main thread only.
     private var activityRef: WeakReference<ComponentActivity>? = null
+    private lateinit var appCtx: Context
     private var startedCount = 0
 
     /** Call once from Application.onCreate (after Graph.store is set up). */
     fun install(app: Application) {
+        appCtx = app
         val p = app.getSharedPreferences("phone_remote", Context.MODE_PRIVATE)
         prefs = p
         synchronized(this) { tokens.addAll(p.getStringSet("tokens", null).orEmpty()) }
@@ -198,6 +200,7 @@ object PhoneRemoteServer {
         val query: Map<String, String>,
         val headers: Map<String, String>,
         val form: Map<String, String>,
+        val body: ByteArray = ByteArray(0),
     )
 
     private fun readLine(input: InputStream): String? {
@@ -228,7 +231,9 @@ object PhoneRemoteServer {
             if (h.isEmpty()) break
             if (headers.size < 64 && ':' in h) headers[h.substringBefore(':').trim().lowercase(Locale.US)] = h.substringAfter(':').trim()
         }
-        val length = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 16_384) ?: 0
+        // Photo uploads (already shrunk by the phone) may be bigger than normal form posts.
+        val maxBody = if (parts[1].startsWith("/api/avatar")) 6_000_000 else 16_384
+        val length = headers["content-length"]?.toIntOrNull()?.coerceIn(0, maxBody) ?: 0
         val body = ByteArray(length)
         var off = 0
         while (off < length) {
@@ -242,7 +247,8 @@ object PhoneRemoteServer {
             path = target.substringBefore('?'),
             query = parseForm(target.substringAfter('?', "")),
             headers = headers,
-            form = parseForm(String(body, 0, off, Charsets.UTF_8)),
+            form = if (length <= 16_384) parseForm(String(body, 0, off, Charsets.UTF_8)) else emptyMap(),
+            body = if (off == length) body else body.copyOf(off),
         )
     }
 
@@ -341,6 +347,39 @@ object PhoneRemoteServer {
                 if (t.isNotEmpty()) main.post { typeText(t) }
                 json(out, 200, buildJsonObject { put("ok", true) })
             }
+            "/api/profiles" -> json(
+                out, 200,
+                buildJsonObject {
+                    putJsonArray("items") {
+                        for (pr in Graph.store.state.value.profiles) addJsonObject {
+                            put("id", pr.id); put("name", pr.name); put("photo", pr.avatar != null)
+                            put("color", String.format(Locale.US, "#%06X", pr.color and 0xFFFFFFL))
+                        }
+                    }
+                },
+            )
+            "/api/avatarimg" -> {
+                val pr = Graph.store.state.value.profiles.firstOrNull { it.id == r.query["id"] }
+                val f = Avatars.file(appCtx, pr?.avatar) ?: return error(out, 404, "No photo")
+                respond(out, 200, "image/jpeg", f.readBytes())
+            }
+            "/api/avatar" -> {
+                val id = r.query["id"].orEmpty()
+                if (r.method != "POST" || Graph.store.state.value.profiles.none { it.id == id }) return error(out, 404, "Unknown profile")
+                val ok = runCatching { Avatars.save(appCtx, id, r.body) }.getOrDefault(false)
+                json(out, if (ok) 200 else 400, buildJsonObject { put("ok", ok); if (!ok) put("error", "That file isn't a picture GoldTv can read") })
+            }
+            "/api/avatar/remove" -> {
+                Avatars.remove(appCtx, r.form["id"].orEmpty())
+                json(out, 200, buildJsonObject { put("ok", true) })
+            }
+            "/api/profile/name" -> {
+                val id = r.form["id"].orEmpty()
+                val name = r.form["name"].orEmpty().trim().take(30)
+                if (name.isNotEmpty()) Graph.store.update { st -> st.copy(profiles = st.profiles.map { if (it.id == id) it.copy(name = name) else it }) }
+                json(out, 200, buildJsonObject { put("ok", name.isNotEmpty()) })
+            }
+            "/api/crash" -> json(out, 200, buildJsonObject { put("ok", true); put("text", CrashReports.latestText()) })
             else -> error(out, 404, "Not found")
         }
     }
@@ -506,6 +545,13 @@ h3{margin:22px 0 8px;font-size:15px;color:var(--dim);font-weight:600}
 .empty{color:var(--dim);text-align:center;padding:24px}
 #flash{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--gold);color:#111;font-weight:600;padding:10px 18px;border-radius:999px;opacity:0;transition:opacity .2s;pointer-events:none}
 #flash.on{opacity:1}
+.prow{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.prow .av{width:64px;height:64px;border-radius:12px;object-fit:cover;flex:none;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:26px;color:#fff}
+.prow .pm{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.prow .pm input{width:100%}
+.prow .pb{display:flex;gap:6px;flex-wrap:wrap}.prow .pb button,.prow .pb label{font-size:14px;min-height:40px;padding:0 12px}
+.prow label.btn{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:12px;cursor:pointer}
+.crash{white-space:pre-wrap;word-break:break-word;font-size:11px;background:#111117;border:1px solid var(--line);border-radius:10px;padding:10px;max-height:55vh;overflow:auto}
 </style></head><body>
 <header><div class="brand">Gold<b>Tv</b> remote</div><div id="who"></div></header>
 <section id="pin" class="pinbox hide">
@@ -531,7 +577,17 @@ h3{margin:22px 0 8px;font-size:15px;color:var(--dim);font-weight:600}
 <div class="typerow"><input id="tt" placeholder="Text for the selected box" autocomplete="off" autocapitalize="off" enterkeyhint="send" aria-label="Text to type on TV"><button id="ttGo">Send</button><button data-k="del" aria-label="Delete">&#9003;</button></div>
 <div class="hint">Select a text box on the TV first. Letters, numbers and common symbols work.</div>
 </section>
-<nav id="nav" class="hide"><button data-tab="search">Search</button><button data-tab="remote">Remote</button></nav>
+<section id="profiles" class="hide">
+<p class="hint">Rename a profile or give it a photo from your phone (Amazon Photos, Google Photos, camera roll…).</p>
+<div id="plist" class="list"></div>
+</section>
+<section id="report" class="hide">
+<h3>Latest crash report</h3>
+<pre id="crash" class="crash">Loading…</pre>
+<button class="primary" id="crashCopy">Copy</button>
+<div class="hint">Paste it into your chat with Claude so it can be fixed.</div>
+</section>
+<nav id="nav" class="hide"><button data-tab="search">Search</button><button data-tab="remote">Remote</button><button data-tab="profiles">Profiles</button><button data-tab="report">Report</button></nav>
 <div id="flash"></div>
 <script>
 var tab='search';try{tab=localStorage.getItem('tab')||'search'}catch(e){}
@@ -539,7 +595,7 @@ function el(id){return document.getElementById(id)}
 function post(url,data){return fetch(url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data).toString()})}
 function buzz(){try{if(navigator.vibrate)navigator.vibrate(12)}catch(e){}}
 var flashT=null;function flash(m){var f=el('flash');f.textContent=m;f.classList.add('on');clearTimeout(flashT);flashT=setTimeout(function(){f.classList.remove('on')},1400)}
-function show(w){['pin','search','remote'].forEach(function(s){el(s).classList.toggle('hide',s!==w)});
+function show(w){if(w==='profiles')loadProfiles();if(w==='report')loadCrash();['pin','search','remote','profiles','report'].forEach(function(s){el(s).classList.toggle('hide',s!==w)});
 el('nav').classList.toggle('hide',w==='pin');
 Array.prototype.forEach.call(document.querySelectorAll('nav button'),function(b){b.classList.toggle('on',b.getAttribute('data-tab')===w)});
 if(w!=='pin'){tab=w;try{localStorage.setItem('tab',w)}catch(e){}}
@@ -585,6 +641,27 @@ function sendText(){var v=el('tt').value;if(!v)return;post('/api/text',{t:v}).th
 el('ttGo').addEventListener('click',sendText);
 el('tt').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();sendText()}});
 Array.prototype.forEach.call(document.querySelectorAll('nav button'),function(b){b.addEventListener('click',function(){show(b.getAttribute('data-tab'))})});
+function loadCrash(){fetch('/api/crash',{credentials:'same-origin'}).then(function(r){if(needPin(r))throw 0;return r.json()})
+.then(function(j){el('crash').textContent=j.text||'No crashes recorded.'}).catch(function(){})}
+el('crashCopy').addEventListener('click',function(){var t=el('crash').textContent;
+if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(function(){flash('Copied')})}
+else{var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();try{document.execCommand('copy');flash('Copied')}catch(e){flash('Select the text and copy it')}a.remove()}});
+function shrink(file){return new Promise(function(ok,bad){var url=URL.createObjectURL(file);var im=new Image();
+im.onload=function(){var s=Math.min(im.width,im.height),n=Math.min(512,s),c=document.createElement('canvas');c.width=n;c.height=n;
+c.getContext('2d').drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,n,n);URL.revokeObjectURL(url);c.toBlob(function(b){b?ok(b):bad()},'image/jpeg',0.88)};
+im.onerror=function(){URL.revokeObjectURL(url);bad()};im.src=url})}
+function loadProfiles(){fetch('/api/profiles',{credentials:'same-origin'}).then(function(r){if(needPin(r))throw 0;return r.json()}).then(function(j){
+var L=el('plist');L.innerHTML='';j.items.forEach(function(p){var row=document.createElement('div');row.className='prow';var av;
+if(p.photo){av=document.createElement('img');av.src='/api/avatarimg?id='+encodeURIComponent(p.id)+'&t='+Date.now()}else{av=document.createElement('div');av.textContent=(p.name||'?').charAt(0).toUpperCase();av.style.background=p.color}
+av.className='av';var pm=document.createElement('div');pm.className='pm';var nm=document.createElement('input');nm.value=p.name;nm.maxLength=30;nm.setAttribute('aria-label','Profile name');
+var pb=document.createElement('div');pb.className='pb';var save=document.createElement('button');save.textContent='Save name';
+save.onclick=function(){post('/api/profile/name',{id:p.id,name:nm.value}).then(function(r){if(!needPin(r)){flash('Name saved');status()}})};
+var lab=document.createElement('label');lab.className='btn';lab.textContent='Choose photo';var fi=document.createElement('input');fi.type='file';fi.accept='image/*';fi.className='hide';lab.appendChild(fi);
+fi.onchange=function(){var f=fi.files&&fi.files[0];if(!f)return;flash('Uploading…');shrink(f).then(function(b){return fetch('/api/avatar?id='+encodeURIComponent(p.id),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'image/jpeg'},body:b})})
+.then(function(r){if(needPin(r))return;flash(r.ok?'Photo set':'Couldn\'t use that picture');loadProfiles()}).catch(function(){flash('Couldn\'t read that picture')})};
+pb.appendChild(save);pb.appendChild(lab);
+if(p.photo){var rm=document.createElement('button');rm.textContent='Remove photo';rm.onclick=function(){post('/api/avatar/remove',{id:p.id}).then(function(){loadProfiles()})};pb.appendChild(rm)}
+pm.appendChild(nm);pm.appendChild(pb);row.appendChild(av);row.appendChild(pm);L.appendChild(row)})}).catch(function(){})}
 document.addEventListener('visibilitychange',function(){if(!document.hidden)status()});
 status();
 </script></body></html>"""

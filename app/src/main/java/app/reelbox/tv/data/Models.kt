@@ -155,6 +155,8 @@ data class Profile(
     val pin: String? = null,
     val hideAdult: Boolean = true,
     val blockedGenres: Set<String> = emptySet(),
+    /** Photo file name in filesDir/avatars (uploaded from the phone remote); null = coloured letter. */
+    val avatar: String? = null,
 )
 
 @Serializable
