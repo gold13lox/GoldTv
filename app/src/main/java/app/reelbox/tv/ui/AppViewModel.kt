@@ -21,9 +21,11 @@ import app.reelbox.tv.data.SourceType
 import app.reelbox.tv.data.StreamVariant
 import app.reelbox.tv.data.XtreamClient
 import app.reelbox.tv.net.VpnGate
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface Screen {
@@ -144,7 +146,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Graph.catalog.load(src, store.state.value.settings, force)
             if (Graph.catalog.state.value is LoadState.Ready) {
                 val c = Graph.catalog.catalog.value
-                Graph.meta.enrichAll(c.movies.sortedByDescending { it.added } + c.series.sortedByDescending { it.added })
+                // Sorting 50k+ titles takes a noticeable moment on a Fire TV Stick: keep it off the main thread.
+                val newestFirst = withContext(Dispatchers.Default) {
+                    c.movies.sortedByDescending { it.added } + c.series.sortedByDescending { it.added }
+                }
+                Graph.meta.enrichAll(newestFirst)
                 launch { trending = Graph.meta.trendingToday() }
                 launch {
                     val url = src.epgUrl.ifBlank { if (src.type == SourceType.XTREAM) XtreamClient(src).xmltvUrl() else "" }

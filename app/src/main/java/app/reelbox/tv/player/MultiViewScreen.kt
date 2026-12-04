@@ -170,6 +170,9 @@ fun MultiViewScreen(vm: AppViewModel) {
                                         }
                                     },
                                     modifier = Modifier.fillMaxSize(),
+                                    // Removing a tile rebuilds the players: the reused view must follow, or it
+                                    // keeps showing a released player (black tile).
+                                    update = { view -> if (view.player !== players[i]) view.player = players[i] },
                                 )
                                 Text(
                                     (if (i == active) "🔊  " else "") + ch.title,

@@ -257,19 +257,31 @@ fun BrowseTab(vm: AppViewModel, kind: Kind) {
     var genre by remember(kind) { mutableStateOf<String?>(null) }
     var sort by remember(kind) { mutableStateOf(Sort.RATING) }
 
-    val all = remember(catalog, p, kind) { if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p) }
-    val genreCounts = remember(all, metaVersion / 200) {
-        val counts = HashMap<String, Int>()
-        all.forEach { i -> lib.genres(i).forEach { counts[it] = (counts[it] ?: 0) + 1 } }
-        GenreClassifier.MOVIE_GENRES.filter { (counts[it] ?: 0) > 0 }.map { it to counts[it]!! }
+    // Filtering, counting and sorting 50k+ titles freezes a Fire TV Stick for a second or more:
+    // done on a background thread, the grid fills in when it's ready.
+    val all by produceState(emptyList<CatalogItem>(), catalog, p, kind) {
+        value = withContext(Dispatchers.Default) { if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p) }
     }
-    val shown = remember(all, genre, sort, metaVersion / 200) {
-        val f = genre?.let { g -> all.filter { g in lib.genres(it) } } ?: all
-        when (sort) {
-            Sort.RATING -> f.sortedByDescending { lib.sortValue(it) }
-            Sort.ADDED -> f.sortedByDescending { it.added }
-            Sort.AZ -> f.sortedBy { it.title.lowercase() }
-            Sort.YEAR -> f.sortedByDescending { lib.year(it) ?: 0 }
+    val genreCounts by produceState(emptyList<Pair<String, Int>>(), all, metaVersion / 200) {
+        val src = all
+        value = withContext(Dispatchers.Default) {
+            val counts = HashMap<String, Int>()
+            src.forEach { i -> lib.genres(i).forEach { counts[it] = (counts[it] ?: 0) + 1 } }
+            GenreClassifier.MOVIE_GENRES.filter { (counts[it] ?: 0) > 0 }.map { it to counts[it]!! }
+        }
+    }
+    val shown by produceState(emptyList<CatalogItem>(), all, genre, sort, metaVersion / 200) {
+        val src = all
+        val g0 = genre
+        val s0 = sort
+        value = withContext(Dispatchers.Default) {
+            val f = g0?.let { g -> src.filter { g in lib.genres(it) } } ?: src
+            when (s0) {
+                Sort.RATING -> f.sortedByDescending { lib.sortValue(it) }
+                Sort.ADDED -> f.sortedByDescending { it.added }
+                Sort.AZ -> f.sortedBy { it.title.lowercase() }
+                Sort.YEAR -> f.sortedByDescending { lib.year(it) ?: 0 }
+            }
         }
     }
 

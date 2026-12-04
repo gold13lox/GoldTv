@@ -67,8 +67,10 @@ import app.reelbox.tv.ui.components.SectionTitle
 import app.reelbox.tv.ui.components.TvButton
 import app.reelbox.tv.ui.components.VSpace
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ============================ MOVIE ============================
 
@@ -82,9 +84,12 @@ fun MovieScreen(vm: AppViewModel, key: String) {
     val progress = p?.let { state.profileData[it.id]?.history?.get(key) }
     var showSources by remember { mutableStateOf(false) }
     val playFocus = remember { FocusRequester() }
-    val similar = remember(item, meta) {
-        val g = lib.genres(item).toSet()
-        lib.topRated(lib.movies(p).filter { it.key != key && lib.genres(it).any { x -> x in g } }, 25)
+    // Scans the whole movie library: off the main thread so opening a title doesn't stall the remote.
+    val similar by produceState(emptyList<CatalogItem>(), item, meta) {
+        value = withContext(Dispatchers.Default) {
+            val g = lib.genres(item).toSet()
+            lib.topRated(lib.movies(p).filter { it.key != key && lib.genres(it).any { x -> x in g } }, 25)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
