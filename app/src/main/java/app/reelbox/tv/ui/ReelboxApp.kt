@@ -2,6 +2,7 @@ package app.reelbox.tv.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -15,7 +16,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.reelbox.tv.Graph
@@ -33,7 +33,8 @@ import kotlinx.coroutines.delay
 fun ReelboxApp(vm: AppViewModel = viewModel()) {
     val state by Graph.store.state.collectAsState()
     ReelboxTheme(state.settings) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // Warm near-black with a soft gold light from the top-left corner (one static gradient, drawn once).
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).background(GoldTokens.glow)) {
             BackHandler(enabled = vm.stack.size > 1) { vm.pop() }
             // key(): a new screen of the same type (movie → similar movie, player → catch-up player)
             // must get fresh state instead of reusing the previous one.
@@ -53,8 +54,10 @@ fun ReelboxApp(vm: AppViewModel = viewModel()) {
                 Text(
                     msg,
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp)
-                        .background(Color(0xEE22222A), RoundedCornerShape(12.dp)).padding(horizontal = 20.dp, vertical = 12.dp),
-                    color = Color.White,
+                        .background(GoldTokens.Glass, RoundedCornerShape(12.dp))
+                        .border(1.dp, GoldTokens.LineStrong, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                    color = GoldTokens.TextHi,
                 )
             }
         }

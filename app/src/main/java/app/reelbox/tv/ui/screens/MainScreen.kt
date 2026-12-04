@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -35,8 +36,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -52,7 +56,9 @@ import app.reelbox.tv.data.LoadState
 import app.reelbox.tv.data.PersonRef
 import app.reelbox.tv.data.Services
 import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.LocalAppearance
+import app.reelbox.tv.ui.TabularNumbers
 import app.reelbox.tv.ui.Screen
 import app.reelbox.tv.ui.Tab
 import app.reelbox.tv.ui.components.Backdrop
@@ -97,36 +103,70 @@ fun MainScreen(vm: AppViewModel) {
 
 @Composable
 private fun NavRail(vm: AppViewModel) {
+    val accent = MaterialTheme.colorScheme.primary
     Column(
-        Modifier.width(190.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.35f)).padding(vertical = 28.dp, horizontal = 14.dp),
+        Modifier.width(190.dp).fillMaxHeight()
+            .background(GoldTokens.Panel.copy(alpha = 0.92f))
+            // Hairline on the right edge, TiviMate-style, instead of a hard colour change.
+            .drawBehind { drawRect(GoldTokens.Line, topLeft = Offset(size.width - 1.dp.toPx(), 0f), size = Size(1.dp.toPx(), size.height)) }
+            .padding(top = 22.dp, bottom = 18.dp, start = 14.dp, end = 14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // Wordmark: always brand gold, whatever accent is picked.
+        Text(
+            "GoldTv", Modifier.padding(start = 10.dp, bottom = 2.dp),
+            style = MaterialTheme.typography.headlineSmall.copy(
+                brush = GoldTokens.goldBrush, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.6).sp,
+            ),
+            maxLines = 1,
+        )
         val p = vm.profile
-        Focusable(onClick = { vm.reset(Screen.Profiles) }, modifier = Modifier.fillMaxWidth()) { focused ->
-            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(30.dp).background(Color(p?.color ?: 0xFF555555), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
-                    Text(p?.name?.take(1)?.uppercase() ?: "?", fontWeight = FontWeight.Bold)
+        Focusable(onClick = { vm.reset(Screen.Profiles) }, modifier = Modifier.fillMaxWidth(), shape = GoldTokens.ShapeS, focusScale = 1.03f) { focused ->
+            Row(
+                Modifier.fillMaxWidth().background(if (focused) GoldTokens.focusFill(accent) else Color.Transparent).padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(30.dp).background(Color(p?.color ?: 0xFF555555), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                    Text(p?.name?.take(1)?.uppercase() ?: "?", fontWeight = FontWeight.Bold, color = Color.White)
                 }
-                Text(p?.name ?: "", Modifier.padding(start = 10.dp), color = if (focused) Color.White else Color.White.copy(alpha = 0.7f), maxLines = 1)
+                Text(
+                    p?.name ?: "", Modifier.padding(start = 10.dp), color = if (focused) GoldTokens.TextHi else GoldTokens.TextDim,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                )
             }
         }
-        VSpace(18.dp)
+        VSpace(10.dp)
         val initial = remember { FocusRequester() }
         Tab.entries.forEach { t ->
             val selected = vm.tab == t
             Focusable(
                 onClick = { vm.tab = t },
                 modifier = Modifier.fillMaxWidth().then(if (selected) Modifier.focusRequester(initial) else Modifier),
+                shape = GoldTokens.ShapeS,
                 focusScale = 1.03f,
             ) { focused ->
-                Box(
+                Row(
                     Modifier.fillMaxWidth()
-                        .background(if (focused) Color.White else if (selected) Color.White.copy(alpha = 0.1f) else Color.Transparent)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .background(
+                            when {
+                                focused -> GoldTokens.focusFill(accent)
+                                selected -> Color.White.copy(alpha = 0.05f)
+                                else -> Color.Transparent
+                            },
+                        )
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // Selected tab: a short accent bar on the left.
+                    Box(
+                        Modifier.padding(start = 4.dp).width(3.dp).height(18.dp)
+                            .background(if (selected) accent else Color.Transparent, RoundedCornerShape(2.dp)),
+                    )
                     Text(
-                        t.label, color = if (focused) Color.Black else if (selected) Color.White else Color.White.copy(alpha = 0.65f),
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        t.label, Modifier.padding(start = 11.dp),
+                        color = if (focused || selected) GoldTokens.TextHi else GoldTokens.TextDim,
+                        fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Normal,
+                        style = MaterialTheme.typography.bodyLarge, maxLines = 1,
                     )
                 }
             }
@@ -211,12 +251,18 @@ fun Hero(item: CatalogItem?, modifier: Modifier = Modifier) {
         if (m?.logo != null) {
             AsyncImage(model = m.logo, contentDescription = item.title, modifier = Modifier.heightIn(max = 90.dp).width(360.dp), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
         } else {
-            Text(item.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                item.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold,
+                color = GoldTokens.TextHi, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
-        VSpace(8.dp)
+        VSpace(10.dp)
         MetaLine(item)
-        VSpace(8.dp)
-        Text(lib.plot(item) ?: "", color = Color.White.copy(alpha = 0.8f), maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+        VSpace(10.dp)
+        Text(
+            lib.plot(item) ?: "", Modifier.widthIn(max = 620.dp), color = GoldTokens.TextHi.copy(alpha = 0.78f),
+            maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 21.sp,
+        )
     }
 }
 
@@ -225,12 +271,13 @@ fun Hero(item: CatalogItem?, modifier: Modifier = Modifier) {
 fun MetaLine(item: CatalogItem) {
     val lib = Graph.library
     val m = Graph.meta.get(item.key)
+    val metaColor = GoldTokens.TextHi.copy(alpha = 0.82f)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        lib.year(item)?.let { Text("$it", color = Color.White.copy(alpha = 0.8f)) }
+        lib.year(item)?.let { Text("$it", color = metaColor) }
         val g = lib.genres(item).take(3)
-        if (g.isNotEmpty()) Text(g.take(2).joinToString(", "), color = Color.White.copy(alpha = 0.8f), maxLines = 1)
-        m?.runtimeMin?.takeIf { it > 0 }?.let { Text(if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m", color = Color.White.copy(alpha = 0.8f)) }
-        m?.seasons?.let { Text(if (it == 1) "1 season" else "$it seasons", color = Color.White.copy(alpha = 0.8f)) }
+        if (g.isNotEmpty()) Text(g.take(2).joinToString(", "), color = metaColor, maxLines = 1)
+        m?.runtimeMin?.takeIf { it > 0 }?.let { Text(if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m", color = metaColor) }
+        m?.seasons?.let { Text(if (it == 1) "1 season" else "$it seasons", color = metaColor) }
         m?.imdb?.let { RatingPill("IMDb", "%.1f".format(it), Color(0xFFF5C518), Color.Black) }
         m?.rottenTomatoes?.let { RatingPill("RT", "$it%", if (it >= 60) Color(0xFFFA320A) else Color(0xFF6AB04C), Color.White) }
         m?.tmdb?.let { RatingPill("TMDB", "%.1f".format(it), Color(0xFF01B4E4), Color.Black) }
@@ -440,7 +487,9 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
     Row(Modifier.fillMaxSize()) {
         // ---- Left: search, sort and genres (TiviMate-style list) ----
         LazyColumn(
-            Modifier.width(176.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.03f)),
+            Modifier.width(176.dp).fillMaxHeight()
+                .background(GoldTokens.Panel.copy(alpha = 0.7f))
+                .drawBehind { drawRect(GoldTokens.Line, topLeft = Offset(size.width - 1.dp.toPx(), 0f), size = Size(1.dp.toPx(), size.height)) },
             contentPadding = PaddingValues(vertical = 20.dp, horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -477,17 +526,17 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
         // ---- Right: info line + compact poster grid (several rows visible at once) ----
         Column(Modifier.weight(1f).fillMaxHeight().padding(top = 18.dp)) {
             Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(genre ?: "All", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(genre ?: "All", style = MaterialTheme.typography.titleLarge, color = GoldTokens.TextHi)
                 Text(
                     "  ·  ${shown.size} titles  ·  ${sort.label}",
-                    color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp,
+                    color = GoldTokens.TextFaint, fontSize = 13.sp,
                 )
             }
             val f = focusedTitle
             Text(
                 if (f != null) listOfNotNull(f.title, lib.year(f)?.toString()).joinToString("  ·  ") else " ",
                 Modifier.padding(start = 24.dp, top = 4.dp, end = 24.dp),
-                color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = GoldTokens.TextDim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (all.isNotEmpty() && shown.isEmpty()) {
                 Centered("Nothing in this genre yet")
@@ -523,25 +572,29 @@ private fun BrowseListItem(
     count: Int? = null,
     onFocused: (() -> Unit)? = null,
 ) {
-    Focusable(onClick, Modifier.fillMaxWidth(), onFocused = onFocused, shape = RoundedCornerShape(8.dp), focusScale = 1.03f) { focused ->
+    Focusable(onClick, Modifier.fillMaxWidth(), onFocused = onFocused, shape = GoldTokens.ShapeS, focusScale = 1.03f) { focused ->
+        val accent = MaterialTheme.colorScheme.primary
         val bg = when {
-            focused -> Color.White
-            selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            focused -> GoldTokens.focusFill(accent)
+            selected -> Color.White.copy(alpha = 0.05f)
             else -> Color.Transparent
         }
         Row(
-            Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().background(bg)
+                // Selected genre: accent bar on the left edge.
+                .drawBehind { if (selected) drawRect(accent, size = Size(3.dp.toPx(), size.height)) }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                label, Modifier.weight(1f), color = if (focused) Color.Black else Color.White,
-                fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                label, Modifier.weight(1f), color = if (focused || selected) GoldTokens.TextHi else GoldTokens.TextDim,
+                fontSize = 14.sp, fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (count != null) {
                 Text(
-                    count.toString(), color = if (focused) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.45f),
-                    fontSize = 12.sp,
+                    count.toString(), color = if (selected) accent else GoldTokens.TextFaint,
+                    fontSize = 12.sp, style = TabularNumbers,
                 )
             }
         }
@@ -590,12 +643,12 @@ fun SearchTab(vm: AppViewModel) {
 fun PersonCard(person: PersonRef, onClick: () -> Unit) {
     Column(Modifier.width(110.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Focusable(onClick, Modifier.size(96.dp), shape = RoundedCornerShape(50)) {
-            Box(Modifier.fillMaxSize().background(Color(0xFF2A2A33)), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(GoldTokens.Raised), contentAlignment = Alignment.Center) {
                 if (person.photo != null) AsyncImage(model = person.photo, contentDescription = person.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 else Text(person.name.split(' ').mapNotNull { it.firstOrNull() }.take(2).joinToString(""), fontSize = 28.sp, fontWeight = FontWeight.Bold)
             }
         }
         Text(person.name, Modifier.padding(top = 6.dp), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        person.role?.let { Text(it, fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        person.role?.let { Text(it, fontSize = 11.sp, color = GoldTokens.TextFaint, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }

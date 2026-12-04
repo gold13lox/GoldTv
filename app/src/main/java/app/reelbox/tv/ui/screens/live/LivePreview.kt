@@ -3,6 +3,7 @@ package app.reelbox.tv.ui.screens.live
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +55,8 @@ import app.reelbox.tv.data.Programme
 import app.reelbox.tv.net.VpnGate
 import app.reelbox.tv.player.PlayerFactory
 import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.GoldTokens
+import app.reelbox.tv.ui.TabularNumbers
 import app.reelbox.tv.ui.components.QualityBadge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -223,36 +227,45 @@ internal fun LivePreviewPane(
     Column(modifier) {
         // Clock, top right (TiviMate shows it there too).
         Text(
-            timeText(clock.value), Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.End,
+            timeText(clock.value), Modifier.fillMaxWidth().padding(bottom = 6.dp, end = 2.dp),
+            color = GoldTokens.TextHi.copy(alpha = 0.85f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.End, style = TabularNumbers,
         )
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-            AndroidView(
-                factory = { c ->
-                    PlayerView(c).apply {
-                        player = exo
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                        setKeepContentOnPlayerReset(true)
-                        setShutterBackgroundColor(android.graphics.Color.BLACK)
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                        keepScreenOn = true
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-            val overlay = when {
-                status == PreviewStatus.BLOCKED -> "VPN required"
-                status == PreviewStatus.ERROR -> "Preview unavailable"
-                ctrl.previewKey == null -> if (focused == null) "Preview" else "…"
-                else -> null
-            }
-            if (overlay != null) {
-                Text(overlay, Modifier.align(Alignment.Center), color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp)
+        // The picture sits in a soft rounded frame, like a small screen on a dark wall. (The video surface
+        // itself can't be clipped cheaply, so the frame does the rounding.)
+        Box(
+            Modifier.fillMaxWidth()
+                .background(GoldTokens.Raised, GoldTokens.ShapeM)
+                .border(1.dp, GoldTokens.LineStrong, GoldTokens.ShapeM)
+                .padding(4.dp),
+        ) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+                AndroidView(
+                    factory = { c ->
+                        PlayerView(c).apply {
+                            player = exo
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                            setKeepContentOnPlayerReset(true)
+                            setShutterBackgroundColor(android.graphics.Color.BLACK)
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                            keepScreenOn = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                val overlay = when {
+                    status == PreviewStatus.BLOCKED -> "VPN required"
+                    status == PreviewStatus.ERROR -> "Preview unavailable"
+                    ctrl.previewKey == null -> if (focused == null) "Preview" else "…"
+                    else -> null
+                }
+                if (overlay != null) {
+                    Text(overlay, Modifier.align(Alignment.Center), color = GoldTokens.TextFaint, fontSize = 13.sp)
+                }
             }
         }
         ProgrammeDetails(focused, clock, guide, numbers)
@@ -269,7 +282,7 @@ private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<St
     }
     Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (ch == null) {
-            Text("Move to a channel to preview it.", color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp)
+            Text("Move to a channel to preview it.", color = GoldTokens.TextFaint, fontSize = 13.sp)
             return@Column
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -278,7 +291,8 @@ private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<St
             Column(Modifier.weight(1f)) {
                 Text(
                     listOfNotNull(numbers[ch.key]?.toString(), ch.title).joinToString("  "),
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = GoldTokens.TextHi,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     QualityBadge(ch.bestQuality)
@@ -287,29 +301,32 @@ private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<St
                         Text("${ch.archiveDays}d", fontSize = 11.sp, color = Color(0xFF6AE08A))
                     }
                     if (ch.key in dead) OfflineTag()
-                    if (ch.variants.size > 1) Text("${ch.variants.size} sources", fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f))
+                    if (ch.variants.size > 1) Text("${ch.variants.size} sources", fontSize = 11.sp, color = GoldTokens.TextFaint)
                 }
             }
         }
         Spacer(Modifier.height(4.dp))
         if (cur != null) {
-            Text(cur.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                cur.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp,
+                color = GoldTokens.TextHi, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
             val left = ((cur.stop - now) / 60_000L).coerceAtLeast(0L)
             Text(
                 "${timeText(cur.start)} – ${timeText(cur.stop)}  ·  $left min left",
-                color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1,
+                color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1, style = TabularNumbers,
             )
-            ProgressLine(cur, clock, Modifier.padding(vertical = 3.dp).fillMaxWidth().height(3.dp))
+            ProgressLine(cur, clock, Modifier.padding(vertical = 3.dp).fillMaxWidth().height(3.dp).clip(GoldTokens.Pill))
             val desc = cur.desc
             if (!desc.isNullOrBlank()) {
-                Text(desc, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Text(desc, color = GoldTokens.TextDim, fontSize = 12.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
         } else {
-            Text("No programme information", color = Color.White.copy(alpha = 0.4f), fontSize = 13.sp)
+            Text("No programme information", color = GoldTokens.TextFaint, fontSize = 13.sp)
         }
         if (next != null) {
             Text(
-                "Next  ${timeText(next.start)}  ${next.title}", color = Color.White.copy(alpha = 0.55f),
+                "Next  ${timeText(next.start)}  ${next.title}", color = GoldTokens.TextDim,
                 fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
             )
         }

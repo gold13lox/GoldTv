@@ -207,7 +207,7 @@ data class AppSettings(
     val metadataLanguage: String = "en-US",
     val enrichInBackground: Boolean = true,
     // Appearance
-    val accent: Long = 0xFFE50914,
+    val accent: Long = 0xFFF2C24B, // GoldTv gold (ui.GOLD_ACCENT)
     val cardScale: Float = 1f,
     val fontScale: Float = 1f,
     val fontFamily: String = "sans",

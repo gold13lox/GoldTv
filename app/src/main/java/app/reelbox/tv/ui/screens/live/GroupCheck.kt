@@ -34,6 +34,7 @@ import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.player.PlayerFactory
 import app.reelbox.tv.ui.AppViewModel
+import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.components.TvButton
 
 /**
@@ -68,7 +69,7 @@ internal fun GroupCheckDialog(
     }
     Dialog(onDismissRequest = onDismiss) {
         Column(
-            Modifier.width(480.dp).background(Color(0xFF1B1B22), RoundedCornerShape(16.dp)).padding(22.dp)
+            Modifier.width(480.dp).background(GoldTokens.Elevated, GoldTokens.ShapeL).padding(22.dp)
                 .onPreviewKeyEvent { e ->
                     if (armed[0]) false
                     else if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) { armed[0] = true; false }

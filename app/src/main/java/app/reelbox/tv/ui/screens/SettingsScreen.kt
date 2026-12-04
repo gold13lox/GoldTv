@@ -1,6 +1,7 @@
 package app.reelbox.tv.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import app.reelbox.tv.data.XtreamClient
 import app.reelbox.tv.ui.ACCENTS
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.FONTS
+import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.Screen
 import app.reelbox.tv.ui.components.Chip
 import app.reelbox.tv.ui.components.Focusable
@@ -57,7 +59,7 @@ fun SettingsTab(vm: AppViewModel) {
     var editingSource by remember { mutableStateOf<Int?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 28.dp)) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Settings", style = MaterialTheme.typography.headlineMedium, color = GoldTokens.TextHi)
         UpdateSettings()
 
         // ---------------- Playlists ----------------
@@ -69,7 +71,7 @@ fun SettingsTab(vm: AppViewModel) {
                         Text(src.name + if (i == state.activeSource) "  (active)" else "", fontWeight = FontWeight.SemiBold)
                         Text(
                             (if (src.type == SourceType.XTREAM) "Xtream · ${src.username}@" else "M3U · ") + app.reelbox.tv.data.Net.redact(src.url),
-                            color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp, maxLines = 1,
+                            color = GoldTokens.TextFaint, fontSize = 12.sp, maxLines = 1,
                         )
                     }
                     if (i != state.activeSource) TvButton("Use", {
@@ -135,7 +137,7 @@ fun SettingsTab(vm: AppViewModel) {
             ACCENTS.forEach { (c, _) ->
                 Focusable({ set { it.copy(accent = c) } }, Modifier.size(44.dp), shape = RoundedCornerShape(50)) {
                     Box(Modifier.fillMaxSize().background(Color(c)), contentAlignment = Alignment.Center) {
-                        if (s.accent == c) Text("✓", color = if (c == 0xFFFFFFFF) Color.Black else Color.White, fontWeight = FontWeight.Black)
+                        if (s.accent == c) Text("✓", color = GoldTokens.onAccent(Color(c)), fontWeight = FontWeight.Black)
                     }
                 }
             }
@@ -173,7 +175,7 @@ fun SettingsTab(vm: AppViewModel) {
         Section("Ratings & artwork")
         Text(
             "Free keys: themoviedb.org (Settings → API) and omdbapi.com/apikey.aspx. Without them, the provider's info is used.",
-            color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp,
+            color = GoldTokens.TextDim, fontSize = 13.sp,
         )
         Box(Modifier.width(620.dp)) {
             Column {
@@ -190,7 +192,7 @@ fun SettingsTab(vm: AppViewModel) {
         Section("About")
         Text(
             "GoldTv 0.1 · Free, open source, no ads, no tracking, no account. GoldTv includes no channels or content: it plays the playlists you add.",
-            color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp,
+            color = GoldTokens.TextDim, fontSize = 13.sp,
         )
         VSpace(60.dp)
     }
@@ -228,12 +230,17 @@ private fun Section(title: String) {
 
 @Composable
 private fun Label(text: String) {
-    Text(text, Modifier.padding(top = 12.dp, bottom = 6.dp), color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
+    Text(text, Modifier.padding(top = 14.dp, bottom = 7.dp), color = GoldTokens.TextDim, fontSize = 14.sp)
 }
 
 @Composable
 private fun Card(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(12.dp)).padding(14.dp)) { content() }
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 10.dp)
+            .background(GoldTokens.Raised.copy(alpha = 0.85f), GoldTokens.ShapeM)
+            .border(1.dp, GoldTokens.Line, GoldTokens.ShapeM)
+            .padding(16.dp),
+    ) { content() }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
