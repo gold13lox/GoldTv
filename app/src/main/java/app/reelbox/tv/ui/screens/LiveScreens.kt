@@ -92,6 +92,8 @@ import app.reelbox.tv.ui.screens.live.Pane
 import app.reelbox.tv.ui.screens.live.applyHidden
 import app.reelbox.tv.ui.screens.live.channelNumbers
 import app.reelbox.tv.ui.screens.live.filterGroup
+import app.reelbox.tv.ui.screens.live.hasCountries
+import app.reelbox.tv.ui.screens.live.countryOf
 import app.reelbox.tv.ui.screens.live.groupCounts
 import app.reelbox.tv.ui.screens.live.groupLabel
 import app.reelbox.tv.ui.screens.live.initialIndexFor
@@ -122,12 +124,18 @@ fun LiveTab(vm: AppViewModel) {
     val channels = remember(catalog, p) { Graph.library.live(p) }
     val favs = p?.let { state.profileData[it.id]?.favorites }.orEmpty()
     val showProvider = state.settings.showProviderCategories
-    val groups = remember(channels, showProvider) { liveGroups(channels, showProvider) }
-    val counts = remember(channels, favs, showProvider) { groupCounts(channels, favs, showProvider) }
+    val ctrl = remember(vm) { LiveController(vm) }
+    // TiviMate-style: groups by country (Canada, United States, UK…); the selected country opens up
+    // to show its own categories underneath. Falls back to News/Sports/… if the playlist has no countries.
+    val byCountryWanted = state.settings.liveGroupMode != "type"
+    val countriesFound = remember(channels) { hasCountries(channels) }
+    val byCountry = byCountryWanted && countriesFound
+    val expanded = if (byCountry) countryOf(ctrl.group) else null
+    val groups = remember(channels, showProvider, byCountry, expanded) { liveGroups(channels, showProvider, byCountry, expanded) }
+    val counts = remember(channels, favs, showProvider, byCountry, expanded) { groupCounts(channels, favs, showProvider, byCountry, expanded) }
     val numbers = remember(channels) { channelNumbers(channels) }
     val byNumber = remember(channels, numbers) { numbersToChannels(channels, numbers) }
 
-    val ctrl = remember(vm) { LiveController(vm) }
     val group = ctrl.group.takeIf { it in groups } ?: GROUP_ALL
     // Offline channels (see ChannelHealth): dimmed everywhere, hidden from lists except Favorites while the
     // setting is on. The channel under the focus is never pulled out from under it; it just dims.
@@ -158,7 +166,15 @@ fun LiveTab(vm: AppViewModel) {
 
     Box(Modifier.fillMaxSize().onPreviewKeyEvent { ctrl.onKey(it) }) {
         Row(Modifier.fillMaxSize().padding(top = 18.dp, end = 18.dp)) {
-            GroupsPane(ctrl, groups, counts, group, Modifier.width(150.dp).fillMaxHeight())
+            GroupsPane(
+                ctrl, groups, counts, group, Modifier.width(150.dp).fillMaxHeight(),
+                modeLabel = if (countriesFound) (if (byCountry) "⇄  By type" else "⇄  By country") else null,
+                onToggleMode = {
+                    val next = if (byCountry) "type" else "country"
+                    Graph.store.updateSettings { it.copy(liveGroupMode = next) }
+                    ctrl.selectGroup(GROUP_ALL, enterList = false)
+                },
+            )
             Spacer(Modifier.width(8.dp))
             ChannelsPane(
                 ctrl, group, shown, numbers, favs, guide, clock, listState,
@@ -248,6 +264,8 @@ private fun GroupsPane(
     counts: Map<String, Int>,
     selected: String,
     modifier: Modifier,
+    modeLabel: String? = null,
+    onToggleMode: () -> Unit = {},
 ) {
     val registry = remember { FocusRegistry() }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (groups.indexOf(selected) - 3).coerceAtLeast(0))
@@ -274,6 +292,9 @@ private fun GroupsPane(
         state = listState,
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
+        if (modeLabel != null) {
+            item(key = "__group_mode__") { ModeRow(modeLabel, onToggleMode) }
+        }
         items(groups, key = { it }) { g ->
             GroupRow(
                 group = g,
@@ -633,5 +654,26 @@ fun RecordingsTab(vm: AppViewModel) {
                 }
             }
         }
+    }
+}
+
+/** "By type / By country" switch at the top of the groups list. */
+@Composable
+private fun ModeRow(label: String, onClick: () -> Unit) {
+    Focusable(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        shape = RoundedCornerShape(6.dp),
+        focusScale = 1f,
+    ) { focused ->
+        Text(
+            label,
+            Modifier.fillMaxWidth()
+                .background(if (focused) Color.White else Color.White.copy(alpha = 0.06f))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            fontSize = 12.sp,
+            color = if (focused) Color.Black else Color.White.copy(alpha = 0.75f),
+            maxLines = 1,
+        )
     }
 }

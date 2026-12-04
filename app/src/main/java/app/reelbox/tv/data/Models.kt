@@ -235,6 +235,8 @@ data class AppSettings(
     // Live TV extras
     /** Hide channels that keep failing to play (they come back automatically when they work again). */
     val hideDeadChannels: Boolean = true,
+    /** Live TV groups: "country" (TiviMate-style: Canada, United States, UK… with their categories) or "type" (News, Sports…). */
+    val liveGroupMode: String = "country",
     // Trakt (watch history / progress / watchlist sync). Keys come from the user's own Trakt API app.
     val traktClientId: String = "",
     val traktClientSecret: String = "",

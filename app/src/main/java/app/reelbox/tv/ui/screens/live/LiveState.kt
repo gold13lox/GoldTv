@@ -105,13 +105,61 @@ internal fun timeText(t: Long): String = timeFormat.format(Date(t))
 
 // ---------------- groups & numbers ----------------
 
-internal fun liveGroups(channels: List<CatalogItem>, showProvider: Boolean): List<String> {
+// ---- by country (TiviMate-style): "◉ Canada", with its sub-categories under it while selected ----
+private const val COUNTRY_PREFIX = "◉ "
+private const val SUB_PREFIX = "◦ "
+private const val SUB_SEP = " › "
+
+internal fun countryGroup(country: String) = COUNTRY_PREFIX + country
+internal fun countryOf(group: String): String? = when {
+    group.startsWith(COUNTRY_PREFIX) -> group.removePrefix(COUNTRY_PREFIX)
+    group.startsWith(SUB_PREFIX) -> group.removePrefix(SUB_PREFIX).substringBefore(SUB_SEP)
+    else -> null
+}
+
+/** True when the playlist's categories say which country channels are from. */
+internal fun hasCountries(channels: List<CatalogItem>): Boolean = Countries.countries(channels).size >= 2
+
+internal fun countryGroups(channels: List<CatalogItem>, expanded: String?): List<String> {
+    val out = ArrayList<String>()
+    out += GROUP_FAVORITES
+    out += GROUP_ALL
+    for (c in Countries.countries(channels)) {
+        out += countryGroup(c)
+        if (c == expanded) Countries.subs(channels, c).forEach { s -> out += SUB_PREFIX + c + SUB_SEP + s }
+    }
+    return out
+}
+
+private fun countryCounts(channels: List<CatalogItem>, favs: Set<String>, expanded: String?): Map<String, Int> {
+    val idx = Countries.index(channels)
+    val m = HashMap<String, Int>()
+    m[GROUP_ALL] = channels.size
+    m[GROUP_FAVORITES] = channels.count { it.key in favs }
+    for (c in channels) {
+        val p = idx[c.key]
+        val g = countryGroup(p?.country ?: Countries.OTHER)
+        m[g] = (m[g] ?: 0) + 1
+        if (p != null && p.country == expanded && p.sub.isNotBlank()) {
+            val k = SUB_PREFIX + p.country + SUB_SEP + p.sub
+            m[k] = (m[k] ?: 0) + 1
+        }
+    }
+    return m
+}
+
+internal fun liveGroups(channels: List<CatalogItem>, showProvider: Boolean, byCountry: Boolean = false, expanded: String? = null): List<String> {
+    if (byCountry && hasCountries(channels)) return countryGroups(channels, expanded)
     val auto = GenreClassifier.LIVE_GROUPS.filter { g -> channels.any { it.genres.firstOrNull() == g } }
     val provider = if (showProvider) channels.flatMap { it.categories }.distinct().sorted() else emptyList()
     return listOf(GROUP_FAVORITES, GROUP_ALL) + auto + provider.map { PROVIDER_PREFIX + it }
 }
 
-internal fun groupCounts(channels: List<CatalogItem>, favs: Set<String>, showProvider: Boolean): Map<String, Int> {
+internal fun groupCounts(
+    channels: List<CatalogItem>, favs: Set<String>, showProvider: Boolean,
+    byCountry: Boolean = false, expanded: String? = null,
+): Map<String, Int> {
+    if (byCountry && hasCountries(channels)) return countryCounts(channels, favs, expanded)
     // Plain get/put: HashMap.merge needs API 24 and minSdk is 22.
     val m = HashMap<String, Int>()
     m[GROUP_ALL] = channels.size
@@ -128,6 +176,8 @@ internal fun groupCounts(channels: List<CatalogItem>, favs: Set<String>, showPro
 
 internal fun groupLabel(g: String): String = when {
     g == GROUP_FAVORITES -> "♥  Favorites"
+    g.startsWith(COUNTRY_PREFIX) -> g.removePrefix(COUNTRY_PREFIX).let { "${Countries.flag(it)}  $it" }
+    g.startsWith(SUB_PREFIX) -> "      " + g.substringAfter(SUB_SEP)
     g.startsWith(PROVIDER_PREFIX) -> g.removePrefix(PROVIDER_PREFIX)
     else -> g
 }
@@ -136,6 +186,18 @@ internal fun filterGroup(channels: List<CatalogItem>, favs: Set<String>, g: Stri
     g == GROUP_FAVORITES -> channels.filter { it.key in favs }
     g == GROUP_ALL -> channels
     g.startsWith(PROVIDER_PREFIX) -> g.removePrefix(PROVIDER_PREFIX).let { c -> channels.filter { c in it.categories } }
+    g.startsWith(COUNTRY_PREFIX) -> {
+        val idx = Countries.index(channels)
+        val country = g.removePrefix(COUNTRY_PREFIX)
+        if (country == Countries.OTHER) channels.filter { it.key !in idx }
+        else channels.filter { idx[it.key]?.country == country }
+    }
+    g.startsWith(SUB_PREFIX) -> {
+        val idx = Countries.index(channels)
+        val country = g.removePrefix(SUB_PREFIX).substringBefore(SUB_SEP)
+        val s = g.substringAfter(SUB_SEP)
+        channels.filter { idx[it.key]?.let { p -> p.country == country && p.sub == s } == true }
+    }
     else -> channels.filter { it.genres.firstOrNull() == g }
 }
 
