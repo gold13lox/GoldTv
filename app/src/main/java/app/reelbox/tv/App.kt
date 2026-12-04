@@ -1,8 +1,11 @@
 package app.reelbox.tv
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import app.reelbox.tv.data.CatalogRepository
 import app.reelbox.tv.data.EpgRepo
+import app.reelbox.tv.data.ImageLoaders
 import app.reelbox.tv.data.Library
 import app.reelbox.tv.data.MetadataRepo
 import app.reelbox.tv.data.UserStore
@@ -16,7 +19,7 @@ object Graph {
     lateinit var library: Library
 }
 
-class App : Application() {
+class App : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         Graph.store = UserStore(this)
@@ -26,4 +29,7 @@ class App : Application() {
         Graph.library = Library(Graph.catalog, Graph.meta, Graph.store)
         app.reelbox.tv.net.NetworkMonitor.start(this)
     }
+
+    /** Coil singleton tuned for low-RAM TV sticks (bounded memory cache, disk cache, RGB_565). */
+    override fun newImageLoader(): ImageLoader = ImageLoaders.create(this)
 }

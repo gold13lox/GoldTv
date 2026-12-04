@@ -52,26 +52,28 @@ class Library(
 
     // ---- search ----
 
-    private var indexBuiltFor: Catalog? = null
-    private var index: List<Pair<CatalogItem, String>> = emptyList()
+    /** Search index for one catalog; swapped atomically so concurrent searches never see a half-built one. */
+    private class SearchIndex(val catalog: Catalog, val entries: List<Pair<CatalogItem, String>>)
+    @Volatile private var searchIndex: SearchIndex? = null
 
     fun search(query: String, p: Profile?): List<CatalogItem> {
         val c = catalog
-        if (indexBuiltFor !== c) {
-            index = (c.movies + c.series + c.live).map { it to Normalizer.simplify(it.title) }
-            indexBuiltFor = c
+        val idx = searchIndex?.takeIf { it.catalog === c } ?: run {
+            val entries = ArrayList<Pair<CatalogItem, String>>(c.movies.size + c.series.size + c.live.size)
+            for (list in arrayOf(c.movies, c.series, c.live)) for (item in list) entries += item to FastText.simplify(item.title)
+            SearchIndex(c, entries).also { searchIndex = it }
         }
-        return FuzzySearch.search(query, index) { it.second }.map { it.item.first }.filter { allowed(it, p) }
+        return FuzzySearch.search(query, idx.entries) { it.second }.map { it.item.first }.filter { allowed(it, p) }
     }
 
     /** People whose name matches, from cached metadata casts. */
     fun searchPeople(query: String): List<PersonRef> {
-        val q = Normalizer.simplify(query)
+        val q = FastText.simplify(query)
         if (q.length < 3) return emptyList()
         val tokens = q.split(' ')
         val seen = HashMap<String, PersonRef>()
         for (m in meta.all().values) for (person in m.cast + m.directors) {
-            val n = Normalizer.simplify(person.name)
+            val n = FastText.simplify(person.name)
             if (n !in seen && FuzzySearch.score(q, tokens, n) > 0.8) seen[n] = person
             if (seen.size >= 20) return seen.values.toList()
         }
@@ -84,7 +86,7 @@ class Library(
     fun itemsForCredits(credits: List<Credit>, p: Profile?): List<CatalogItem> {
         val c = catalog
         val byTmdb = HashMap<String, CatalogItem>()
-        for (item in c.movies + c.series) {
+        for (list in arrayOf(c.movies, c.series)) for (item in list) {
             val id = meta.get(item.key)?.tmdbId ?: item.tmdbId ?: continue
             byTmdb["${if (item.kind == Kind.SERIES) "tv" else "movie"}:$id"] = item
         }
@@ -100,13 +102,20 @@ class Library(
 
     /** Fallback without TMDB: match by cast/director names from provider or cached metadata. */
     fun itemsForName(name: String, p: Profile?): List<CatalogItem> {
-        val n = Normalizer.simplify(name)
-        return (catalog.movies + catalog.series).filter { item ->
+        val n = FastText.simplify(name)
+        if (n.isEmpty()) return emptyList()
+        // Runs over the whole library (sometimes from the UI thread): regex-free matching keeps it quick.
+        fun same(other: String?) = other != null && FastText.simplify(other) == n
+        val c = catalog
+        val out = ArrayList<CatalogItem>()
+        for (list in arrayOf(c.movies, c.series)) for (item in list) {
             val m = meta.get(item.key)
-            item.cast.any { Normalizer.simplify(it) == n } || Normalizer.simplify(item.director ?: "") == n ||
-                m?.cast?.any { Normalizer.simplify(it.name) == n } == true ||
-                m?.directors?.any { Normalizer.simplify(it.name) == n } == true
-        }.filter { allowed(it, p) }
+            val hit = item.cast.any { same(it) } || same(item.director) ||
+                m?.cast?.any { same(it.name) } == true ||
+                m?.directors?.any { same(it.name) } == true
+            if (hit && allowed(item, p)) out += item
+        }
+        return out
     }
 
     // ---- home rows ----

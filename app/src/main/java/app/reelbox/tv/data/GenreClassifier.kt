@@ -63,8 +63,8 @@ object GenreClassifier {
         synonyms.forEach { (re, g) -> if (re.containsMatchIn(catText)) out += g }
         // Titles are weak evidence; only trust very specific words.
         val t = Normalizer.simplify(title)
-        if (Regex("""\b(christmas|xmas|weihnacht)\b""").containsMatchIn(t)) out += "Christmas"
-        if (Regex("""\b(stand up|standup|live at)\b""").containsMatchIn(t) && "Comedy" in out) out += "Stand-up"
+        if (christmasRe.containsMatchIn(t)) out += "Christmas"
+        if (standupRe.containsMatchIn(t) && "Comedy" in out) out += "Stand-up"
         return out.toList()
     }
 
@@ -94,4 +94,7 @@ object GenreClassifier {
         if ("Animation" in out && "Family" in out) out += "Kids"
         return out.toList()
     }
+
+    private val christmasRe = Regex("""\b(christmas|xmas|weihnacht)\b""")
+    private val standupRe = Regex("""\b(stand up|standup|live at)\b""")
 }

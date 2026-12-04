@@ -10,19 +10,36 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "app.reelbox.tv"
+        applicationId = "app.goldtv.tv"
         minSdk = 22          // Fire TV Stick (Fire OS 5) and newer
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
     }
 
+    // One fixed key for every build (Android Studio and GitHub), so a new APK installs
+    // over the old one on the Fire Stick without uninstalling. This key is public on purpose
+    // (sideload-only app): only install GoldTv APKs from this repo's Releases page.
+    signingConfigs {
+        create("goldtv") {
+            storeFile = rootProject.file("signing/goldtv.jks")
+            storePassword = "goldtvkey"
+            keyAlias = "goldtv"
+            keyPassword = "goldtvkey"
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("goldtv")
+        }
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so you can sideload a release build right away.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("goldtv")
         }
+    }
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

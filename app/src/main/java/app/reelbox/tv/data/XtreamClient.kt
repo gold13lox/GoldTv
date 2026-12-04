@@ -1,5 +1,8 @@
 package app.reelbox.tv.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -8,7 +11,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Minimal Xtream Codes "player_api" client. */
+/**
+ * Minimal Xtream Codes "player_api" client. Every call does its download *and* JSON parsing on
+ * Dispatchers.IO, so it is safe to call from the main thread (e.g. a Compose produceState).
+ */
 class XtreamClient(private val cfg: SourceConfig) {
 
     val base: String = normalizeBase(cfg.url)
@@ -18,8 +24,10 @@ class XtreamClient(private val cfg: SourceConfig) {
     private fun api(action: String? = null, extra: String = "") =
         "$base/player_api.php?username=$u&password=$p" + (action?.let { "&action=$it" } ?: "") + extra
 
+    private suspend fun getJson(url: String): JsonElement = withContext(Dispatchers.IO) { Net.getJson(url) }
+
     suspend fun authenticate(): JsonObject {
-        val root = Net.getJson(api()).obj() ?: throw IOException("Server did not answer like an Xtream panel")
+        val root = getJson(api()).obj() ?: throw IOException("Server did not answer like an Xtream panel")
         val info = root["user_info"].obj() ?: throw IOException("Server did not return account info")
         if (info.int("auth") != 1) throw IOException("Login rejected: check username and password")
         val status = info.str("status")
@@ -28,18 +36,40 @@ class XtreamClient(private val cfg: SourceConfig) {
     }
 
     suspend fun categories(type: String): Map<String, String> =
-        (Net.getJson(api("get_${type}_categories")).arr() ?: JsonArray(emptyList()))
+        (getJson(api("get_${type}_categories")).arr() ?: JsonArray(emptyList()))
             .mapNotNull { it.obj() }
             .associate { (it.str("category_id") ?: "") to (it.str("category_name") ?: "") }
 
-    suspend fun list(action: String): List<JsonObject> =
-        (Net.getJson(api(action)).arr() ?: JsonArray(emptyList())).mapNotNull { it.obj() }
+    /** Whole list in memory. Prefer [forEachItem] for the big stream lists. */
+    suspend fun list(action: String): List<JsonObject> {
+        val out = ArrayList<JsonObject>()
+        forEachItem(action) { out += it }
+        return out
+    }
+
+    /**
+     * Streams a big list (get_live_streams, get_vod_streams, get_series) item by item straight from
+     * the HTTP response, so only one item is decoded at a time. [lowPriority] runs the parse at
+     * background thread priority (used for silent refreshes while something is playing).
+     */
+    suspend fun forEachItem(action: String, lowPriority: Boolean = false, onItem: (JsonObject) -> Unit): Int =
+        withContext(Dispatchers.IO) {
+            DiskIo.lowPriority(lowPriority) {
+                Net.open(api(action)).use { resp ->
+                    val body = resp.body ?: return@use 0
+                    JsonStreams.forEachObject(body.byteStream()) { o ->
+                        ensureActive()
+                        onItem(o)
+                    }
+                }
+            }
+        }
 
     suspend fun seriesInfo(seriesId: Int): JsonObject =
-        Net.getJson(api("get_series_info", "&series_id=$seriesId")).obj() ?: JsonObject(emptyMap())
+        getJson(api("get_series_info", "&series_id=$seriesId")).obj() ?: JsonObject(emptyMap())
 
     suspend fun vodInfo(vodId: Int): JsonObject =
-        Net.getJson(api("get_vod_info", "&vod_id=$vodId")).obj() ?: JsonObject(emptyMap())
+        getJson(api("get_vod_info", "&vod_id=$vodId")).obj() ?: JsonObject(emptyMap())
 
     fun liveUrl(id: Int, ext: String) = "$base/live/$u/$p/$id.$ext"
     fun movieUrl(id: Int, ext: String?) = "$base/movie/$u/$p/$id.${ext ?: "mp4"}"
