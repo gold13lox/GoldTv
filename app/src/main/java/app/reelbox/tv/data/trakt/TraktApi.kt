@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,6 +27,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 internal object TraktApi {
     private const val TAG = "Trakt"
     private const val BASE = "https://api.trakt.tv"
+    /** Trakt is moving sign-in calls (/oauth/...) to auth.trakt.tv; api.trakt.tv is the fallback. */
+    private const val AUTH_BASE = "https://auth.trakt.tv"
     const val REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
     private const val DAY_MS = 24 * 3600_000L
     private val JSON_TYPE = "application/json".toMediaType()
@@ -37,10 +40,24 @@ internal object TraktApi {
 
     private val settings: AppSettings get() = Graph.store.state.value.settings
 
-    /** Blocking HTTP call: only from Dispatchers.IO. */
+    /** Blocking HTTP call: only from Dispatchers.IO. Sign-in calls try auth.trakt.tv first. */
     fun call(method: String, path: String, body: JsonObject? = null, token: String? = null): Result {
+        if (path.startsWith("/oauth/")) {
+            val viaAuth = runCatching { callAt(AUTH_BASE, method, path, body, token) }.getOrNull()
+            if (viaAuth != null && viaAuth.code != 404 && viaAuth.code < 500) return viaAuth
+        }
+        return callAt(BASE, method, path, body, token)
+    }
+
+    /** Apps created since Oct 2026 have no Client Secret (public PKCE / device-flow clients): send it only if set. */
+    fun JsonObjectBuilder.secretIfAny() {
+        val secret = settings.traktClientSecret.trim()
+        if (secret.isNotEmpty()) put("client_secret", secret)
+    }
+
+    private fun callAt(base: String, method: String, path: String, body: JsonObject?, token: String?): Result {
         val s = settings
-        val b = Request.Builder().url(BASE + path)
+        val b = Request.Builder().url(base + path)
             .header("Content-Type", "application/json")
             .header("trakt-api-version", "2")
             .header("trakt-api-key", s.traktClientId.trim())
@@ -81,19 +98,25 @@ internal object TraktApi {
         val s = settings
         // Another call refreshed while this one waited for the lock.
         if (s.traktAccessToken.isNotBlank() && s.traktAccessToken != usedToken) return@withLock s.traktAccessToken
-        if (s.traktRefreshToken.isBlank() || s.traktClientSecret.isBlank()) return@withLock null
-        val r = runCatching {
-            call(
-                "POST", "/oauth/token",
-                buildJsonObject {
-                    put("refresh_token", s.traktRefreshToken)
-                    put("client_id", s.traktClientId.trim())
-                    put("client_secret", s.traktClientSecret.trim())
-                    put("redirect_uri", REDIRECT_URI)
-                    put("grant_type", "refresh_token")
-                },
-            )
-        }.getOrNull() ?: return@withLock null
+        if (s.traktRefreshToken.isBlank() || s.traktClientId.isBlank()) return@withLock null
+        // Secret-less apps may want no redirect_uri or a loopback one; try the variants before giving up.
+        var r: Result? = null
+        for (redirect in listOf(REDIRECT_URI, null, "http://localhost")) {
+            r = runCatching {
+                call(
+                    "POST", "/oauth/token",
+                    buildJsonObject {
+                        put("refresh_token", s.traktRefreshToken)
+                        put("client_id", s.traktClientId.trim())
+                        secretIfAny()
+                        if (redirect != null) put("redirect_uri", redirect)
+                        put("grant_type", "refresh_token")
+                    },
+                )
+            }.getOrNull() ?: return@withLock null
+            if (r.code != 400) break
+        }
+        if (r == null) return@withLock null
         val o = r.body.obj()
         if (r.code == 200 && o != null && saveTokens(o)) return@withLock settings.traktAccessToken
         if (r.code == 400 || r.code == 401) {
@@ -126,7 +149,7 @@ internal object TraktApi {
                 buildJsonObject {
                     put("token", token)
                     put("client_id", s.traktClientId.trim())
-                    put("client_secret", s.traktClientSecret.trim())
+                    secretIfAny()
                 },
             )
         }

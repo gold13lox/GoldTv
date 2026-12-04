@@ -45,14 +45,14 @@ fun TraktSettings() {
             color = dim, fontSize = 13.sp,
         )
         Text(
-            "Create a free API app at trakt.tv/oauth/applications, redirect URI urn:ietf:wg:oauth:2.0:oob, " +
-                "then paste its Client ID and Client Secret below.",
+            "Create a free app at developer.trakt.tv → My Apps (Development), then paste its Client ID below. " +
+                "New apps have no Client Secret: leave that box empty unless your app shows one.",
             Modifier.padding(top = 4.dp), color = dim, fontSize = 13.sp,
         )
         Box(Modifier.width(620.dp)) {
             Column {
                 Field("Client ID", s.traktClientId) { v -> Graph.store.updateSettings { it.copy(traktClientId = v.trim()) } }
-                Field("Client Secret", s.traktClientSecret, KeyboardType.Password) { v ->
+                Field("Client Secret (optional)", s.traktClientSecret, KeyboardType.Password) { v ->
                     Graph.store.updateSettings { it.copy(traktClientSecret = v.trim()) }
                 }
             }

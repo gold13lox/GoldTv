@@ -93,9 +93,8 @@ object TraktSync {
     fun connect() {
         val s = settings
         val id = s.traktClientId.trim()
-        val secret = s.traktClientSecret.trim()
-        if (id.isEmpty() || secret.isEmpty()) {
-            note("Enter your Client ID and Client Secret first.")
+        if (id.isEmpty()) {
+            note("Enter your Client ID first.")
             return
         }
         connectJob?.cancel()
@@ -125,7 +124,7 @@ object TraktSync {
                 val t = runCatching {
                     TraktApi.call(
                         "POST", "/oauth/device/token",
-                        buildJsonObject { put("code", device); put("client_id", id); put("client_secret", secret) },
+                        buildJsonObject { put("code", device); put("client_id", id); with(TraktApi) { secretIfAny() } },
                     )
                 }.getOrNull() ?: continue
                 when (t.code) {
