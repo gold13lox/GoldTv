@@ -3,6 +3,20 @@ package app.reelbox.tv.ui.screens
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import app.reelbox.tv.ui.components.Focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -131,11 +145,83 @@ fun SetupScreen(vm: AppViewModel, onDone: (() -> Unit)? = null) {
     }
 }
 
+/**
+ * TV-friendly text box. Moving over it with the remote only highlights it; the keyboard opens when
+ * you press OK, and Done or Back closes it again (no more getting pulled into every box you pass).
+ */
 @Composable
 fun Field(label: String, value: String, kb: KeyboardType = KeyboardType.Text, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = kb),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-    )
+    var editing by remember { mutableStateOf(false) }
+    // True when editing ended with Done/Back, so focus goes back to this box (not when the user moved away).
+    var restoreFocus by remember { mutableStateOf(false) }
+    val outer = remember { FocusRequester() }
+    val inner = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val masked = kb == KeyboardType.Password || kb == KeyboardType.NumberPassword
+    val shape = RoundedCornerShape(8.dp)
+
+    if (editing) {
+        var hadFocus by remember { mutableStateOf(false) }
+        OutlinedTextField(
+            value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = kb, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = {
+                keyboard?.hide()
+                restoreFocus = true
+                editing = false
+            }),
+            visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                .focusRequester(inner)
+                .onFocusChanged {
+                    if (it.isFocused) hadFocus = true
+                    else if (hadFocus) editing = false // moved away with the remote: just stop editing
+                }
+                .onPreviewKeyEvent { e ->
+                    if (e.key == Key.Back) {
+                        if (e.type == KeyEventType.KeyUp) {
+                            keyboard?.hide()
+                            restoreFocus = true
+                            editing = false
+                        }
+                        true
+                    } else false
+                },
+        )
+        LaunchedEffect(Unit) {
+            runCatching { inner.requestFocus() }
+            keyboard?.show()
+        }
+    } else {
+        Focusable(
+            onClick = { editing = true },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).focusRequester(outer),
+            shape = shape,
+            focusScale = 1f,
+        ) { focused ->
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(if (focused) Color.White.copy(alpha = 0.10f) else Color.Transparent, shape)
+                    .border(if (focused) 2.dp else 1.dp, if (focused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.35f), shape)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(label, fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f), maxLines = 1)
+                val shown = when {
+                    value.isEmpty() -> if (focused) "Press OK to type" else " "
+                    masked -> "•".repeat(value.length.coerceAtMost(16))
+                    else -> value
+                }
+                Text(
+                    shown, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (value.isEmpty()) Color.White.copy(alpha = 0.4f) else Color.White,
+                )
+            }
+        }
+        LaunchedEffect(restoreFocus) {
+            if (restoreFocus) {
+                runCatching { outer.requestFocus() }
+                restoreFocus = false
+            }
+        }
+    }
 }
