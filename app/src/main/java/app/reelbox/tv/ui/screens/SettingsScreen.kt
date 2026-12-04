@@ -144,7 +144,7 @@ fun SettingsTab(vm: AppViewModel) {
         Choices(listOf(false to "No, just tidy groups", true to "Yes"), s.showProviderCategories) { v -> set { it.copy(showProviderCategories = v) } }
 
         // ---------------- Metadata ----------------
-        // [smooth-playback-settings]
+        SmoothPlaybackSettings()
         VpnSettings()
         Section("Ratings & artwork")
         Text(
