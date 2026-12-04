@@ -35,7 +35,9 @@ import app.reelbox.tv.data.AppSettings
 import app.reelbox.tv.data.GenreClassifier
 import app.reelbox.tv.data.Profile
 import app.reelbox.tv.data.Quality
+import app.reelbox.tv.data.SourceConfig
 import app.reelbox.tv.data.SourceType
+import app.reelbox.tv.data.XtreamClient
 import app.reelbox.tv.ui.ACCENTS
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.FONTS
@@ -52,6 +54,7 @@ fun SettingsTab(vm: AppViewModel) {
     val s = state.settings
     fun set(f: (AppSettings) -> AppSettings) = Graph.store.updateSettings(f)
     var editing by remember { mutableStateOf<String?>(null) }
+    var editingSource by remember { mutableStateOf<Int?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 28.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -71,16 +74,33 @@ fun SettingsTab(vm: AppViewModel) {
                     if (i != state.activeSource) TvButton("Use", {
                         Graph.store.update { it.copy(activeSource = i) }; vm.refresh(false)
                     })
+                    TvButton(if (editingSource == i) "Close" else "Edit", { editingSource = if (editingSource == i) null else i })
                     TvButton("Refresh", { vm.refresh(true); vm.say("Reloading playlist…") })
                     TvButton("Remove", {
                         Graph.store.update { st ->
                             val list = st.sources.filterIndexed { j, _ -> j != i }
-                            st.copy(sources = list, activeSource = 0)
+                            // Keep the same playlist active (indexes after the removed one shift down by one).
+                            val active = when {
+                                st.activeSource > i -> st.activeSource - 1
+                                st.activeSource == i -> 0
+                                else -> st.activeSource
+                            }.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+                            st.copy(sources = list, activeSource = active)
                         }
+                        editingSource = null
                         if (Graph.store.state.value.sources.isEmpty()) vm.reset(Screen.Setup) else vm.refresh(false)
                     })
                 }
-                if (i == state.activeSource) {
+                if (editingSource == i) {
+                    SourceEditor(src, onSave = { updated ->
+                        Graph.store.update { st -> st.copy(sources = st.sources.mapIndexed { j, x -> if (j == i) updated else x }) }
+                        editingSource = null
+                        if (i == Graph.store.state.value.activeSource) {
+                            vm.refresh(true)
+                            vm.say("Saved. Reloading playlist…")
+                        } else vm.say("Saved")
+                    })
+                } else if (i == state.activeSource) {
                     Field("EPG / XMLTV URL (leave empty to use the provider's)", src.epgUrl, KeyboardType.Uri) { url ->
                         Graph.store.update { st -> st.copy(sources = st.sources.mapIndexed { j, x -> if (j == i) x.copy(epgUrl = url.trim()) else x }) }
                     }
@@ -220,5 +240,52 @@ private fun Card(content: @Composable () -> Unit) {
 private fun <T> Choices(options: List<Pair<T, String>>, selected: T, onPick: (T) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { (v, label) -> Chip(label, v == selected, { onPick(v) }) }
+    }
+}
+
+/**
+ * Edit a saved playlist in place: name, server/username/password (Xtream) or link (M3U), and guide link.
+ * Pasting a full "get.php?username=…&password=…" link into the server or M3U box fills in the rest.
+ */
+@Composable
+private fun SourceEditor(src: SourceConfig, onSave: (SourceConfig) -> Unit) {
+    var name by remember(src) { mutableStateOf(src.name) }
+    var server by remember(src) { mutableStateOf(src.url) }
+    var user by remember(src) { mutableStateOf(src.username) }
+    var pass by remember(src) { mutableStateOf(src.password) }
+    var epg by remember(src) { mutableStateOf(src.epgUrl) }
+    fun absorbFullLink(v: String): Boolean {
+        val parsed = XtreamClient.fromGetPhp(v.trim()) ?: return false
+        server = parsed.url; user = parsed.username; pass = parsed.password
+        return true
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Field("Playlist name", name) { name = it }
+        if (src.type == SourceType.XTREAM) {
+            Field("Server URL (http://host:port) — or paste your whole M3U link", server, KeyboardType.Uri) { v ->
+                if (!absorbFullLink(v)) server = v
+            }
+            Field("Username", user) { user = it }
+            Field("Password", pass, KeyboardType.Password) { pass = it }
+        } else {
+            Field("M3U URL", server, KeyboardType.Uri) { server = it }
+        }
+        Field("EPG / XMLTV URL (leave empty to use the provider's)", epg, KeyboardType.Uri) { epg = it }
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TvButton("Save", {
+                val updated = if (src.type == SourceType.XTREAM) {
+                    src.copy(
+                        name = name.trim().ifBlank { src.name },
+                        url = XtreamClient.normalizeBase(server.trim()),
+                        username = user.trim(), password = pass.trim(), epgUrl = epg.trim(),
+                    )
+                } else {
+                    // An M3U link that is really an Xtream login becomes Xtream (better catalogue + catch-up).
+                    XtreamClient.fromGetPhp(server.trim())?.copy(name = name.trim().ifBlank { src.name }, epgUrl = epg.trim())
+                        ?: src.copy(name = name.trim().ifBlank { src.name }, url = server.trim(), epgUrl = epg.trim())
+                }
+                onSave(updated)
+            }, primary = true)
+        }
     }
 }
