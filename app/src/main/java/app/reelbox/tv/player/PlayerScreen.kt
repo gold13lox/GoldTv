@@ -56,6 +56,7 @@ import app.reelbox.tv.data.SkipMarks
 import app.reelbox.tv.data.TrackPref
 import app.reelbox.tv.data.WatchEntry
 import app.reelbox.tv.net.NetworkMonitor
+import app.reelbox.tv.net.VpnGate
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.PlayRequest
 import app.reelbox.tv.ui.components.Focusable
@@ -114,6 +115,8 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     var reconnects by remember { mutableIntStateOf(0) }
     var healing by remember { mutableStateOf(false) }
     var waitingForNet by remember { mutableStateOf(false) }
+    /** "Only play when VPN is on" and the VPN is down: playback stopped until it's back. */
+    var vpnBlocked by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(settings.showStreamStats) }
     var loadedUrl by remember { mutableStateOf("") }
     var altFormatTried by remember { mutableStateOf(false) }
@@ -175,6 +178,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         val item = PlayerFactory.mediaItem(url, req.isLive, preset)
         // Live starts at its default position (a safe distance behind the live edge), never at 0.
         if (req.isLive) player.setMediaItem(item) else player.setMediaItem(item, startMs)
+        if (vpnBlocked) return // starts when the VPN is back
         player.prepare()
         player.playWhenReady = true
         watchdog.onLoad(now())
@@ -182,6 +186,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
 
     /** Fresh connection to the same source: live jumps back to the live edge, VOD keeps its position. */
     fun reconnect() {
+        if (vpnBlocked) return
         if (loadedUrl.isEmpty()) { load(variantIndex, req.startMs); return }
         healJob[0]?.cancel()
         errorText = null
@@ -236,7 +241,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
 
     /** One step up the recovery ladder: reconnect → other source → give up (bounded by StallWatchdog). */
     fun heal(reason: String, fatal: Boolean = false, detail: String? = null) {
-        if (errorText != null) return
+        if (errorText != null || vpnBlocked) return
         if (offlineNow()) { waitingForNet = true; return }
         when (watchdog.nextStep(fatal)) {
             StallWatchdog.Action.RECONNECT -> reconnect()
@@ -269,12 +274,13 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         val t = now()
         if (t - lastResumeAt < 3_000) return
         lastResumeAt = t
-        val wasWaiting = waitingForNet
         waitingForNet = false
-        if (errorText != null) return
+        if (errorText != null || vpnBlocked) return
         watchdog.forgive(t) // the outage wasn't the stream's fault
+        // Live: the old socket is dead, jump back in at the live edge. VOD: only if it actually stopped
+        // (failed while offline → IDLE, or stuck buffering); otherwise it keeps playing from its buffer.
         val state = player.playbackState
-        if (req.isLive || wasWaiting || state == Player.STATE_IDLE || state == Player.STATE_BUFFERING) reconnect()
+        if (req.isLive || state == Player.STATE_IDLE || state == Player.STATE_BUFFERING) reconnect()
     }
 
     fun playNextEpisode() {
@@ -330,6 +336,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                if (vpnBlocked) return
                 // HLS fell behind the live window: jump back to the live edge, no fuss.
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && watchdog.noteBehindLiveWindow(now())) {
                     reconnects = watchdog.totalReconnects
@@ -397,7 +404,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     LaunchedEffect(Unit) {
         while (true) {
             delay(1_000)
-            if (errorText != null) continue
+            if (errorText != null || vpnBlocked) continue
             if (waitingForNet) {
                 if (!offlineNow()) resumeAfterNetwork()
                 continue
@@ -414,6 +421,25 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             withContext(Dispatchers.IO) { PlayerFactory.onNetworkChanged() }
             delay(1_200) // VPNs often flap for a moment while (re)connecting or switching server
             if (offlineNow()) waitingForNet = true else resumeAfterNetwork()
+        }
+    }
+    // ---- "Only play when VPN is on": stop the moment the VPN drops, carry on when it's back ----
+    LaunchedEffect(Unit) {
+        VpnGate.blocked.collect { blocked ->
+            if (blocked && req.variants.any { VpnGate.isNetworkUrl(it.url) }) {
+                if (!vpnBlocked) {
+                    healJob[0]?.cancel()
+                    healing = false
+                    vpnBlocked = true
+                    saveProgress()
+                    player.stop() // keeps the item and position for the resume
+                }
+            } else if (vpnBlocked) {
+                vpnBlocked = false
+                lastResumeAt = now() // the network-change handler doesn't need to reconnect again
+                watchdog.forgive(now())
+                if (errorText == null) reconnect()
+            }
         }
     }
     LaunchedEffect(online) {
@@ -473,7 +499,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             }
             val ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
             if (errorText != null && code == KeyEvent.KEYCODE_BACK) { if (down) vm.pop(); return@handler true }
-            if (errorText != null && ok) { if (down) retryNow(); return@handler true }
+            if (errorText != null && ok && !vpnBlocked) { if (down) retryNow(); return@handler true }
             // Next-episode overlay: OK = play now, Back = cancel
             if (nextCountdown != null) {
                 if (ok) { if (down) playNextEpisode(); return@handler true }
@@ -572,7 +598,13 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             )
         }
 
-        if (waitingForNet && errorText == null) {
+        if (vpnBlocked) {
+            Text(
+                VpnGate.BLOCKED_MESSAGE,
+                Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(12.dp)).padding(24.dp),
+                fontWeight = FontWeight.SemiBold,
+            )
+        } else if (waitingForNet && errorText == null) {
             Text(
                 "Waiting for connection…  playback resumes by itself",
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp)
@@ -605,7 +637,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             }
         }
 
-        errorText?.let {
+        errorText?.takeIf { !vpnBlocked }?.let {
             Text(it, Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(12.dp)).padding(24.dp), color = Color(0xFFFF8A80))
         }
 

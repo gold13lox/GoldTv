@@ -10,7 +10,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 /**
  * Retry rules for IPTV providers and VPNs.
  *
- * Live: retry network errors fast (250 ms → 2 s) and many times, so a VPN hiccup or a dropped
+ * Live: retry network errors fast (250 ms → 2 s), a handful of times, so a VPN hiccup or a dropped
  * socket is fixed before the buffer runs dry. HTTP errors (403 "max connections" right after a
  * zap, 5xx while the panel restarts a channel) get a slightly longer pause so the server can
  * release the previous connection.
@@ -27,7 +27,10 @@ class IptvLoadErrorPolicy(private val mode: PlayerFactory.Mode) : DefaultLoadErr
         val base = super.getRetryDelayMsFor(loadErrorInfo)
         if (base == C.TIME_UNSET) return base
         val n = loadErrorInfo.errorCount.coerceAtLeast(1)
-        val isHttpStatus = loadErrorInfo.exception is HttpDataSource.InvalidResponseCodeException
+        val http = loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException
+        // Channel/file gone: retrying can't help, fail fast so the next source is tried.
+        if (http != null && (http.responseCode == 404 || http.responseCode == 410)) return C.TIME_UNSET
+        val isHttpStatus = http != null
         return when (mode) {
             PlayerFactory.Mode.VOD -> minOf(n * 1_000L, 5_000L)
             else ->
@@ -42,8 +45,9 @@ class IptvLoadErrorPolicy(private val mode: PlayerFactory.Mode) : DefaultLoadErr
     }
 
     override fun getMinimumLoadableRetryCount(dataType: Int): Int = when (mode) {
-        PlayerFactory.Mode.LIVE -> 10
-        PlayerFactory.Mode.TILE -> 6
+        // Live: ~8 s of fast retries (250 ms → 2 s), about the stall watchdog's patience.
+        PlayerFactory.Mode.LIVE -> 6
+        PlayerFactory.Mode.TILE -> 4
         PlayerFactory.Mode.VOD -> 8
     }
 }

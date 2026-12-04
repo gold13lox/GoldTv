@@ -1,5 +1,6 @@
 package app.reelbox.tv.player
 
+import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -26,6 +27,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import app.reelbox.tv.net.NetworkMonitor
+import app.reelbox.tv.net.VpnGate
 import kotlinx.coroutines.delay
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -81,8 +83,10 @@ class StreamStats : AnalyticsListener, TransferListener {
 @Composable
 fun StreamStatsOverlay(player: ExoPlayer, stats: StreamStats, reconnects: Int, modifier: Modifier = Modifier) {
     var lines by remember { mutableStateOf(listOf("Collecting stats…")) }
-    val vpn by NetworkMonitor.vpnActive.collectAsState()
-    val online by NetworkMonitor.online.collectAsState()
+    val vpn by VpnGate.vpnActive.collectAsState()
+    val onlineFlag by NetworkMonitor.online.collectAsState()
+    // API 22 (old Fire OS): NetworkMonitor can't see the network, so never show "offline" there.
+    val online = onlineFlag || Build.VERSION.SDK_INT < Build.VERSION_CODES.M
 
     LaunchedEffect(player, stats) {
         var lastBytes = stats.totalBytes()
