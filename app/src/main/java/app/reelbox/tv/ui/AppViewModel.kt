@@ -20,6 +20,8 @@ import app.reelbox.tv.data.SourceConfig
 import app.reelbox.tv.data.SourceType
 import app.reelbox.tv.data.StreamVariant
 import app.reelbox.tv.data.XtreamClient
+import app.reelbox.tv.net.VpnGate
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
@@ -81,7 +83,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun push(s: Screen) { stack += s }
+    /** Every screen change goes through here, so playback started from any screen is VPN-gated. */
+    fun push(s: Screen) {
+        if (!vpnAllows(s)) return
+        stack += s
+    }
+
+    // ---------------- "Only play when VPN is on" ----------------
+
+    /** True for screens that stream from the provider (local recordings play without a VPN). */
+    private fun streamsFromNetwork(s: Screen): Boolean = when (s) {
+        is Screen.Player -> s.req.variants.any { VpnGate.isNetworkUrl(it.url) }
+        Screen.MultiView -> true
+        else -> false
+    }
+
+    /** Checks the require-VPN setting; tells the user why when playback is refused. */
+    private fun vpnAllows(s: Screen): Boolean {
+        if (!streamsFromNetwork(s) || VpnGate.canPlay()) return true
+        say(VpnGate.BLOCKED_MESSAGE)
+        return false
+    }
+
+    /**
+     * True while "Only play when VPN is on" is switched on and the VPN is down. The player can
+     * collect this to stop when the VPN drops mid-stream (it's [VpnGate.blocked]).
+     */
+    val vpnBlocked: StateFlow<Boolean> get() = VpnGate.blocked
+
     fun pop(): Boolean {
         if (stack.size <= 1) return false
         stack.removeAt(stack.lastIndex)
