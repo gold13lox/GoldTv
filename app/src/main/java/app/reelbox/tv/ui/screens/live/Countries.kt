@@ -94,12 +94,14 @@ internal object Countries {
     @Synchronized
     fun index(channels: List<CatalogItem>): Map<String, Place> {
         if (channels === lastList) return lastIndex
+        // Every channel gets a country (or "Other") and a clear type (News, Sports, Reality…).
         val m = HashMap<String, Place>(channels.size * 2)
         val order = LinkedHashSet<String>()
         for (c in channels) {
-            val p = placeOf(c) ?: continue
-            m[c.key] = p
-            order += p.country
+            val raw = placeOf(c)
+            val type = ChannelTypes.classify(raw?.sub.orEmpty(), c.title, c.genres.firstOrNull())
+            m[c.key] = Place(raw?.country ?: OTHER, type)
+            if (raw != null) order += raw.country
         }
         lastList = channels
         lastIndex = m
@@ -111,18 +113,18 @@ internal object Countries {
     @Synchronized
     fun countries(channels: List<CatalogItem>): List<String> {
         val idx = index(channels)
-        val hasOther = channels.any { it.key !in idx }
+        val hasOther = idx.values.any { it.country == OTHER }
         return lastOrder + if (hasOther && lastOrder.isNotEmpty()) listOf(OTHER) else emptyList()
     }
 
-    /** Sub-categories inside one country, in playlist order. */
+    /** Channel types inside one country (News, Sports, Reality…), in a fixed, familiar order. */
     fun subs(channels: List<CatalogItem>, country: String): List<String> {
         val idx = index(channels)
-        val out = LinkedHashSet<String>()
+        val present = HashSet<String>()
         for (c in channels) {
             val p = idx[c.key] ?: continue
-            if (p.country == country && p.sub.isNotBlank()) out += p.sub
+            if (p.country == country) present += p.sub
         }
-        return out.toList()
+        return ChannelTypes.ORDER.filter { it in present }
     }
 }

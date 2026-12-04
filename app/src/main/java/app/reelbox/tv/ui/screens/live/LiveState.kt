@@ -137,10 +137,10 @@ private fun countryCounts(channels: List<CatalogItem>, favs: Set<String>, expand
     m[GROUP_ALL] = channels.size
     m[GROUP_FAVORITES] = channels.count { it.key in favs }
     for (c in channels) {
-        val p = idx[c.key]
-        val g = countryGroup(p?.country ?: Countries.OTHER)
+        val p = idx[c.key] ?: continue
+        val g = countryGroup(p.country)
         m[g] = (m[g] ?: 0) + 1
-        if (p != null && p.country == expanded && p.sub.isNotBlank()) {
+        if (p.country == expanded && p.sub.isNotBlank()) {
             val k = SUB_PREFIX + p.country + SUB_SEP + p.sub
             m[k] = (m[k] ?: 0) + 1
         }
@@ -189,8 +189,7 @@ internal fun filterGroup(channels: List<CatalogItem>, favs: Set<String>, g: Stri
     g.startsWith(COUNTRY_PREFIX) -> {
         val idx = Countries.index(channels)
         val country = g.removePrefix(COUNTRY_PREFIX)
-        if (country == Countries.OTHER) channels.filter { it.key !in idx }
-        else channels.filter { idx[it.key]?.country == country }
+        channels.filter { idx[it.key]?.country == country }
     }
     g.startsWith(SUB_PREFIX) -> {
         val idx = Countries.index(channels)
