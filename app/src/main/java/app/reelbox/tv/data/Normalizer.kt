@@ -57,13 +57,21 @@ object Normalizer {
         return if (q != Quality.UNKNOWN) q else qualityOf(category)
     }
 
+    // Compiled once: these run for every playlist entry.
+    private val uhdRe = Regex("""\b(4K|UHD|2160P?)\b""")
+    private val fhdRe = Regex("""\b(FHD|1080[PI]?|FULL ?HD)\b""")
+    private val hdRe = Regex("""\b(HD|720P?)\b""")
+    private val sdRe = Regex("""\b(SD|480P?|576P?)\b""")
+    private val marksRe = Regex("\\p{Mn}+")
+    private val nonAlnumRe = Regex("[^a-z0-9]+")
+
     private fun qualityOf(text: String): Quality {
         val t = text.uppercase()
         return when {
-            Regex("""\b(4K|UHD|2160P?)\b""").containsMatchIn(t) -> Quality.UHD
-            Regex("""\b(FHD|1080[PI]?|FULL ?HD)\b""").containsMatchIn(t) -> Quality.FHD
-            Regex("""\b(HD|720P?)\b""").containsMatchIn(t) -> Quality.HD
-            Regex("""\b(SD|480P?|576P?)\b""").containsMatchIn(t) -> Quality.SD
+            uhdRe.containsMatchIn(t) -> Quality.UHD
+            fhdRe.containsMatchIn(t) -> Quality.FHD
+            hdRe.containsMatchIn(t) -> Quality.HD
+            sdRe.containsMatchIn(t) -> Quality.SD
             else -> Quality.UNKNOWN
         }
     }
@@ -71,9 +79,9 @@ object Normalizer {
     /** Lowercase, accent-free, punctuation-free. Used for keys and search. */
     fun simplify(s: String): String =
         JNormalizer.normalize(s.lowercase(), JNormalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
+            .replace(marksRe, "")
             .replace("&", " and ")
-            .replace(Regex("[^a-z0-9]+"), " ")
+            .replace(nonAlnumRe, " ")
             .trim()
 
     fun key(kind: Kind, title: String, year: Int?): String {

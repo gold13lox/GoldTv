@@ -1,12 +1,29 @@
 package app.reelbox.tv.data
 
 import android.content.Context
+import app.reelbox.tv.Graph
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 sealed interface LoadState {
     data object Idle : LoadState
@@ -17,41 +34,155 @@ sealed interface LoadState {
 
 /**
  * Loads a playlist, cleans names, merges duplicates into one title with several
- * quality variants, and classifies genres. Cached on disk for 12 h.
+ * quality variants, and classifies genres.
+ *
+ * Start-up is stale-while-revalidate: when a cached catalog exists for the playlist it is shown at
+ * once (state = Ready) and, if older than 12 h, refreshed silently in the background. Only a first
+ * run (no cache) or an explicit refresh (force = true) downloads in the foreground.
  */
 class CatalogRepository(private val context: Context) {
 
     val catalog = MutableStateFlow(Catalog())
     val state = MutableStateFlow<LoadState>(LoadState.Idle)
+    /** True while a silent background refresh runs behind a cached catalog that is already shown. */
+    val refreshing = MutableStateFlow(false)
     private val episodeCache = ConcurrentHashMap<String, List<Episode>>()
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** One download/parse at a time: two copies of a 100k-entry playlist would not fit in RAM. */
+    private val fetchLock = Mutex()
+    /** Two quick refresh() calls at start-up must not both decode the cache file. */
+    private val openLock = Mutex()
+    @Volatile private var backgroundJob: Job? = null
+    /** Playlist whose titles are in [catalog], and when they were downloaded. */
+    @Volatile private var loadedFor: String? = null
+    @Volatile private var fetchedAt: Long = 0
+
+    private fun sourceId(src: SourceConfig) = "${src.type}|${src.url}|${src.username}|${src.password}"
+
+    // Same file name as before, so caches written by older versions keep working.
     private fun cacheFile(src: SourceConfig) =
         File(context.filesDir, "catalog_${(src.url + src.username).hashCode().toUInt()}.json")
 
-    suspend fun load(src: SourceConfig, settings: AppSettings, force: Boolean = false) = withContext(Dispatchers.IO) {
-        try {
-            val file = cacheFile(src)
-            if (!force && file.exists() && System.currentTimeMillis() - file.lastModified() < 12 * 3600_000L) {
-                state.value = LoadState.Loading("Opening library…")
-                runCatching { Net.json.decodeFromString(Catalog.serializer(), file.readText()) }.getOrNull()?.let {
-                    catalog.value = it
-                    state.value = LoadState.Ready
-                    return@withContext
+    suspend fun load(src: SourceConfig, settings: AppSettings, force: Boolean = false) {
+        withContext(Dispatchers.IO) { loadImpl(src, settings, force) }
+    }
+
+    private suspend fun loadImpl(src: SourceConfig, settings: AppSettings, force: Boolean) {
+        val id = sourceId(src)
+
+        if (loadedFor != id) {
+            // Switching playlists: never keep showing the previous playlist's titles.
+            backgroundJob?.cancel()
+            if (loadedFor != null) {
+                catalog.value = Catalog()
+                episodeCache.clear()
+                loadedFor = null
+            }
+        }
+
+        if (!force) {
+            if (loadedFor != id) openLock.withLock {
+                val file = cacheFile(src)
+                if (loadedFor != id && file.exists()) {
+                    state.value = LoadState.Loading("Opening library…")
+                    val cached = readCache(file)
+                    if (cached != null && !cached.isEmpty) {
+                        catalog.value = cached
+                        loadedFor = id
+                        fetchedAt = cached.loadedAt.takeIf { it > 0 } ?: file.lastModified()
+                    }
                 }
             }
-            val raw = when (src.type) {
-                SourceType.XTREAM -> loadXtream(src, settings)
-                SourceType.M3U -> loadM3u(src)
+            if (loadedFor == id) {
+                state.value = LoadState.Ready
+                val age = System.currentTimeMillis() - fetchedAt
+                if (age !in 0 until MAX_AGE_MS) refreshInBackground(src, settings)
+                return
             }
-            state.value = LoadState.Loading("Merging duplicates and sorting genres…")
-            val built = build(raw)
-            catalog.value = built
-            episodeCache.clear()
-            runCatching { file.writeText(Net.json.encodeToString(Catalog.serializer(), built)) }
-            state.value = LoadState.Ready
-        } catch (t: Throwable) {
-            state.value = LoadState.Failed(t.message ?: t.javaClass.simpleName)
         }
+
+        // No usable cache, or the user asked for a refresh: download in the foreground.
+        backgroundJob?.cancel()
+        fetchLock.withLock { fetch(src, settings, foreground = true) }
+    }
+
+    private fun refreshInBackground(src: SourceConfig, settings: AppSettings) {
+        if (backgroundJob?.isActive == true) return
+        backgroundJob = scope.launch {
+            refreshing.value = true
+            try {
+                fetchLock.withLock { fetch(src, settings, foreground = false) }
+            } finally {
+                refreshing.value = false
+            }
+        }
+    }
+
+    /**
+     * Downloads and builds the catalog, publishes it and writes the cache. In the background
+     * (foreground = false) progress and errors are not shown: the cached catalog stays on screen.
+     */
+    private suspend fun fetch(src: SourceConfig, settings: AppSettings, foreground: Boolean) {
+        val id = sourceId(src)
+        val progress: (String) -> Unit = { if (foreground) state.value = LoadState.Loading(it) }
+        try {
+            val raw = withContext(Dispatchers.IO) {
+                when (src.type) {
+                    SourceType.XTREAM -> loadXtream(src, settings, progress, lowPriority = !foreground)
+                    SourceType.M3U -> loadM3u(src, progress, lowPriority = !foreground)
+                }
+            }
+            progress("Merging duplicates and sorting genres…")
+            val built = withContext(Dispatchers.Default) { DiskIo.lowPriority(!foreground) { build(raw) } }
+            raw.clear()
+            coroutineContext.ensureActive()
+
+            val unchanged = withContext(Dispatchers.Default) {
+                val cur = catalog.value
+                loadedFor == id && cur.live == built.live && cur.movies == built.movies && cur.series == built.series
+            }
+            if (!unchanged) {
+                catalog.value = built
+                episodeCache.clear()
+            }
+            loadedFor = id
+            fetchedAt = built.loadedAt
+            state.value = LoadState.Ready
+            withContext(Dispatchers.IO) { runCatching { writeCache(cacheFile(src), built) } }
+            if (!foreground && !unchanged) notifyRefreshed(src, built)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            // Background: keep showing the cached catalog and try again on the next launch.
+            if (foreground) state.value = LoadState.Failed(t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    /** A silent refresh changed the playlist: let metadata and the TV guide catch up. */
+    private fun notifyRefreshed(src: SourceConfig, c: Catalog) {
+        runCatching {
+            Graph.meta.enrichAll(c.movies.sortedByDescending { it.added } + c.series.sortedByDescending { it.added })
+        }
+        runCatching {
+            val url = src.epgUrl.ifBlank { if (src.type == SourceType.XTREAM) XtreamClient(src).xmltvUrl() else "" }
+            Graph.epg.onChannelsChanged(url, c.live)
+        }
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun readCache(file: File): Catalog? = try {
+        // Decoded straight from the file: no 50 MB String copy of the JSON in memory.
+        BufferedInputStream(FileInputStream(file), 1 shl 16).use { Net.json.decodeFromStream(Catalog.serializer(), it) }
+    } catch (t: Throwable) {
+        // Corrupt or written by an incompatible version: drop it and download again.
+        file.delete()
+        null
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun writeCache(file: File, c: Catalog) {
+        DiskIo.writeAtomic(file) { out -> Net.json.encodeToStream(Catalog.serializer(), c, out) }
     }
 
     /** Pre-merge record straight from the provider. */
@@ -77,78 +208,99 @@ class CatalogRepository(private val context: Context) {
         val director: String? = null,
     )
 
-    private suspend fun loadXtream(src: SourceConfig, settings: AppSettings): List<Raw> {
+    /** Streams each Xtream list item by item; only one JSON object is decoded at a time. */
+    private suspend fun loadXtream(
+        src: SourceConfig,
+        settings: AppSettings,
+        progress: (String) -> Unit,
+        lowPriority: Boolean,
+    ): ArrayList<Raw> {
         val x = XtreamClient(src)
-        state.value = LoadState.Loading("Signing in…")
+        val strings = Interner()
+        progress("Signing in…")
         x.authenticate()
         val out = ArrayList<Raw>()
 
-        state.value = LoadState.Loading("Loading live channels…")
+        progress("Loading live channels…")
         val liveCats = x.categories("live")
-        x.list("get_live_streams").forEach { o ->
-            val id = o.int("stream_id") ?: return@forEach
+        x.forEachItem("get_live_streams", lowPriority) { o ->
+            val id = o.int("stream_id") ?: return@forEachItem
             out += Raw(
-                Kind.LIVE, o.str("name") ?: return@forEach, liveCats[o.str("category_id")] ?: "",
+                Kind.LIVE, o.str("name") ?: return@forEachItem, liveCats[o.str("category_id")] ?: "",
                 x.liveUrl(id, settings.liveFormat), poster = o.str("stream_icon"),
                 added = o.long("added") ?: 0, streamId = id, epgId = o.str("epg_channel_id"),
                 archiveDays = if (o.int("tv_archive") == 1) o.int("tv_archive_duration") ?: 0 else 0,
                 number = o.int("num"),
             )
+            if (out.size % 5000 == 0) progress("Loading live channels… ${out.size}")
         }
 
-        state.value = LoadState.Loading("Loading movies…")
+        progress("Loading movies…")
         val vodCats = x.categories("vod")
-        x.list("get_vod_streams").forEach { o ->
-            val id = o.int("stream_id") ?: return@forEach
+        var movies = 0
+        x.forEachItem("get_vod_streams", lowPriority) { o ->
+            val id = o.int("stream_id") ?: return@forEachItem
             out += Raw(
-                Kind.MOVIE, o.str("name") ?: return@forEach, vodCats[o.str("category_id")] ?: "",
+                Kind.MOVIE, o.str("name") ?: return@forEachItem, vodCats[o.str("category_id")] ?: "",
                 x.movieUrl(id, o.str("container_extension")), poster = o.str("stream_icon"),
-                genres = splitList(o.str("genre")), rating = o.dbl("rating")?.takeIf { it > 0 },
+                genres = splitList(o.str("genre"), strings), rating = o.dbl("rating")?.takeIf { it > 0 },
                 tmdbId = (o.int("tmdb") ?: o.int("tmdb_id"))?.takeIf { it > 0 },
                 year = o.int("year")?.takeIf { it in 1900..2100 },
                 added = o.long("added") ?: 0, streamId = id, plot = o.str("plot"),
             )
+            if (++movies % 5000 == 0) progress("Loading movies… $movies")
         }
 
-        state.value = LoadState.Loading("Loading series…")
+        progress("Loading series…")
         val serCats = x.categories("series")
-        x.list("get_series").forEach { o ->
-            val id = o.int("series_id") ?: return@forEach
+        var shows = 0
+        x.forEachItem("get_series", lowPriority) { o ->
+            val id = o.int("series_id") ?: return@forEachItem
             val backdrop = when (val b = o["backdrop_path"]) {
-                is kotlinx.serialization.json.JsonArray -> (b.firstOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content
+                is JsonArray -> (b.firstOrNull() as? JsonPrimitive)?.content
                 else -> o.str("backdrop_path")
             }
             out += Raw(
-                Kind.SERIES, o.str("name") ?: return@forEach, serCats[o.str("category_id")] ?: "", "",
+                Kind.SERIES, o.str("name") ?: return@forEachItem, serCats[o.str("category_id")] ?: "", "",
                 poster = o.str("cover"), backdrop = backdrop, plot = o.str("plot"),
-                genres = splitList(o.str("genre")), rating = o.dbl("rating")?.takeIf { it > 0 },
+                genres = splitList(o.str("genre"), strings), rating = o.dbl("rating")?.takeIf { it > 0 },
                 tmdbId = (o.int("tmdb") ?: o.int("tmdb_id"))?.takeIf { it > 0 },
                 year = (o.str("releaseDate") ?: o.str("release_date"))?.take(4)?.toIntOrNull(),
                 added = o.long("last_modified") ?: 0, seriesId = id,
-                cast = splitList(o.str("cast")).take(10), director = o.str("director"),
+                cast = splitList(o.str("cast"), strings).take(10), director = strings.ofOrNull(o.str("director")),
             )
+            if (++shows % 5000 == 0) progress("Loading series… $shows")
         }
         return out
     }
 
-    private fun splitList(s: String?): List<String> =
-        s?.split(',', '/', '|')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+    private fun splitList(s: String?, strings: Interner): List<String> {
+        if (s.isNullOrEmpty()) return emptyList()
+        return s.split(',', '/', '|').mapNotNull { part -> part.trim().takeIf { it.isNotEmpty() }?.let { strings.of(it) } }
+    }
 
-    private fun loadM3u(src: SourceConfig): List<Raw> {
-        state.value = LoadState.Loading("Downloading playlist…")
+    /** M3U is read line by line from the response stream; the file is never held whole. */
+    private suspend fun loadM3u(src: SourceConfig, progress: (String) -> Unit, lowPriority: Boolean): ArrayList<Raw> {
+        progress("Downloading playlist…")
+        val ctx = coroutineContext
+        val strings = Interner()
         val out = ArrayList<Raw>()
-        Net.open(src.url).use { resp ->
-            val reader = resp.body!!.charStream().buffered(1 shl 16)
-            var n = 0
-            M3uParser.parse(reader) { e ->
-                if (++n % 5000 == 0) state.value = LoadState.Loading("Reading playlist… $n entries")
-                val kind = M3uParser.kindOf(e)
-                out += Raw(
-                    kind, e.name, e.group, e.url, poster = e.attrs["tvg-logo"],
-                    epgId = e.attrs["tvg-id"]?.takeIf { it.isNotBlank() },
-                    number = e.attrs["tvg-chno"]?.toIntOrNull(),
-                    archiveDays = e.attrs["catchup-days"]?.toIntOrNull() ?: 0,
-                )
+        DiskIo.lowPriority(lowPriority) {
+            Net.open(src.url).use { resp ->
+                val reader = resp.body!!.charStream().buffered(1 shl 16)
+                M3uParser.parse(reader) { e ->
+                    if (out.size % 5000 == 0) {
+                        ctx.ensureActive()
+                        if (out.isNotEmpty()) progress("Reading playlist… ${out.size} entries")
+                    }
+                    val kind = M3uParser.kindOf(e)
+                    out += Raw(
+                        kind, e.name, strings.of(e.group), e.url, poster = e.attrs["tvg-logo"],
+                        epgId = e.attrs["tvg-id"]?.takeIf { it.isNotBlank() },
+                        number = e.attrs["tvg-chno"]?.toIntOrNull(),
+                        archiveDays = e.attrs["catchup-days"]?.toIntOrNull() ?: 0,
+                    )
+                }
             }
         }
         return out
@@ -170,11 +322,18 @@ class CatalogRepository(private val context: Context) {
         }
 
         // A copy with no year joins the group that has one ("Dune" + "Dune (2021)").
+        // Keys look like "movie:dune:2021"; index the dated ones by their "movie:dune" stem once,
+        // instead of scanning every key for every year-less one (that was O(n²) on big playlists).
+        val datedByStem = HashMap<String, MutableList<String>>()
+        for (k in groups.keys) {
+            if (k.startsWith("live:") || k.endsWith(":")) continue
+            val i = k.lastIndexOf(':')
+            if (i > 0) datedByStem.getOrPut(k.substring(0, i)) { ArrayList(1) } += k
+        }
         val yearless = groups.keys.filter { it.endsWith(":") && !it.startsWith("live:") }
         for (k in yearless) {
-            val stem = k.dropLast(1)
-            val match = groups.keys.filter { it != k && it.startsWith("$stem:") }
-            if (match.size == 1) groups[match[0]]!!.addAll(groups.remove(k)!!)
+            val match = datedByStem[k.dropLast(1)]
+            if (match != null && match.size == 1) groups[match[0]]!!.addAll(groups.remove(k)!!)
         }
 
         val live = ArrayList<CatalogItem>()
@@ -184,7 +343,7 @@ class CatalogRepository(private val context: Context) {
         for ((key, list) in groups) {
             val first = list.first()
             val (r0, p0) = first
-            val variants = list.map { (r, p) ->
+            val variants = list.map { (r, _) ->
                 StreamVariant(r.url, Normalizer.quality(r.name, r.category), r.name, r.category, r.streamId)
             }.sortedByDescending { it.quality.rank }
             val cats = list.map { it.first.category }.distinct()
@@ -213,11 +372,12 @@ class CatalogRepository(private val context: Context) {
                 Kind.SERIES -> series += item
             }
         }
+        groups.clear()
 
         // Build M3U series from their episode lines.
         var order = 0L
         for ((key, list) in episodeGroups) {
-            val (r0, p0) = list.first()
+            val (_, p0) = list.first()
             val eps = list.groupBy { it.second.season to it.second.episode }.map { (se, copies) ->
                 Episode(
                     id = "$key#${se.first}x${se.second}", season = se.first ?: 1, number = se.second ?: 0,
@@ -235,8 +395,10 @@ class CatalogRepository(private val context: Context) {
                 added = order++,
             )
         }
+        episodeGroups.clear()
 
         live.sortWith(compareBy<CatalogItem>({ it.number ?: Int.MAX_VALUE }, { it.title.lowercase() }))
+        live.trimToSize(); movies.trimToSize(); series.trimToSize()
         return Catalog(live, movies, series, System.currentTimeMillis())
     }
 
@@ -244,18 +406,25 @@ class CatalogRepository(private val context: Context) {
     suspend fun episodes(item: CatalogItem, src: SourceConfig): List<Episode> {
         if (item.episodes.isNotEmpty() || item.seriesIds.isEmpty()) return item.episodes
         episodeCache[item.key]?.let { return it }
-        val x = XtreamClient(src)
-        val all = ArrayList<Episode>()
-        for (id in item.seriesIds) {
-            val info: JsonObject = runCatching { x.seriesInfo(id) }.getOrNull() ?: continue
-            all += x.parseEpisodes(info)
+        // Called from Compose (main thread): parsing a big get_series_info must happen off it.
+        return withContext(Dispatchers.IO) {
+            val x = XtreamClient(src)
+            val all = ArrayList<Episode>()
+            for (id in item.seriesIds) {
+                val info: JsonObject = runCatching { x.seriesInfo(id) }.getOrNull() ?: continue
+                all += x.parseEpisodes(info)
+            }
+            // Merge duplicates of the same SxE coming from several provider entries.
+            val merged = all.groupBy { it.season to it.number }.map { (_, copies) ->
+                val best = copies.maxByOrNull { (if (it.still != null) 1 else 0) + (if (it.plot != null) 1 else 0) }!!
+                best.copy(variants = copies.flatMap { it.variants }.distinctBy { it.url })
+            }.sortedWith(compareBy({ it.season }, { it.number }))
+            episodeCache[item.key] = merged
+            merged
         }
-        // Merge duplicates of the same SxE coming from several provider entries.
-        val merged = all.groupBy { it.season to it.number }.map { (_, copies) ->
-            val best = copies.maxByOrNull { (if (it.still != null) 1 else 0) + (if (it.plot != null) 1 else 0) }!!
-            best.copy(variants = copies.flatMap { it.variants }.distinctBy { it.url })
-        }.sortedWith(compareBy({ it.season }, { it.number }))
-        episodeCache[item.key] = merged
-        return merged
+    }
+
+    private companion object {
+        const val MAX_AGE_MS = 12 * 3600_000L
     }
 }

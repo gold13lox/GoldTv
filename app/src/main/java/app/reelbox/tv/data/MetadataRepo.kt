@@ -7,15 +7,24 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Ratings, artwork, cast and genres from TMDB (+ IMDb / Rotten Tomatoes via OMDb).
@@ -29,21 +38,26 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
     private val inFlight = ConcurrentHashMap<String, Job>()
     private val seasons = ConcurrentHashMap<String, Map<Int, EpisodeMeta>>()
     private val gate = Semaphore(4)
-    private var dirty = false
-    private var backgroundJob: Job? = null
+    @Volatile private var dirty = false
+    @Volatile private var backgroundJob: Job? = null
+    private val bumpPending = AtomicBoolean(false)
+    private val mapSerializer = MapSerializer(String.serializer(), Meta.serializer())
 
-    /** Bumps whenever new metadata lands so the UI can recompose. */
+    /**
+     * Bumps when new metadata lands so the UI can recompose. Coalesced to at most one bump per
+     * [BUMP_MS]: background enrichment adds ~15 titles a second, and recomposing every poster card
+     * that often makes the whole UI stutter on a Fire TV Stick.
+     */
     val version = MutableStateFlow(0)
 
     private val settings get() = store.state.value.settings
     val hasTmdb get() = settings.tmdbKey.isNotBlank()
 
     init {
+        // Off the main thread (constructed from App.onCreate); decoded straight from the file.
         scope.launch {
-            runCatching {
-                if (file.exists()) cache.putAll(Net.json.decodeFromString(MapSerializer(String.serializer(), Meta.serializer()), file.readText()))
-            }
-            version.value++
+            runCatching { if (file.exists()) cache.putAll(readCache()) }
+            version.update { it + 1 }
             while (isActive) {
                 delay(20_000)
                 if (dirty) { dirty = false; save() }
@@ -51,10 +65,22 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun readCache(): Map<String, Meta> =
+        BufferedInputStream(FileInputStream(file), 1 shl 16).use { Net.json.decodeFromStream(mapSerializer, it) }
+
+    @OptIn(ExperimentalSerializationApi::class)
     private fun save() = runCatching {
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(Net.json.encodeToString(MapSerializer(String.serializer(), Meta.serializer()), HashMap(cache)))
-        tmp.renameTo(file)
+        val snapshot = HashMap(cache)
+        DiskIo.writeAtomic(file) { out -> Net.json.encodeToStream(mapSerializer, snapshot, out) }
+    }
+
+    private fun bump() {
+        if (bumpPending.compareAndSet(false, true)) scope.launch {
+            delay(BUMP_MS)
+            bumpPending.set(false)
+            version.update { it + 1 }
+        }
     }
 
     fun get(key: String): Meta? = cache[key]?.takeIf { !it.notFound }
@@ -68,7 +94,8 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
 
     suspend fun ensure(item: CatalogItem): Meta? {
         cache[item.key]?.let { return it.takeIf { m -> !m.notFound } }
-        val m = runCatching { fetch(item) }.getOrNull() ?: return null
+        // Called from Compose: the TMDB JSON must be parsed off the main thread.
+        val m = withContext(Dispatchers.IO) { runCatching { fetch(item) }.getOrNull() } ?: return null
         put(item.key, m)
         return get(item.key)
     }
@@ -76,7 +103,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
     private fun put(key: String, m: Meta) {
         cache[key] = m
         dirty = true
-        version.value++
+        bump()
     }
 
     /** Slowly enrich the whole library so genres/ratings/sorting become accurate. */
@@ -107,8 +134,12 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
 
     private suspend fun tmdb(path: String, query: String = ""): JsonObject? {
         val (url, headers) = tmdbUrl(path, query)
-        return Net.getJson(url, headers).obj()
+        return getJson(url, headers).obj()
     }
+
+    /** Download and parse on IO, whichever thread called (several callers are Compose effects). */
+    private suspend fun getJson(url: String, headers: Map<String, String> = emptyMap()): JsonElement =
+        withContext(Dispatchers.IO) { Net.getJson(url, headers) }
 
     private fun img(path: String?, size: String) = path?.let { "https://image.tmdb.org/t/p/$size$it" }
 
@@ -154,7 +185,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
         )
         if (imdbId != null && settings.omdbKey.isNotBlank()) {
             runCatching {
-                val o = Net.getJson("https://www.omdbapi.com/?apikey=${Net.enc(settings.omdbKey.trim())}&i=$imdbId").obj()
+                val o = getJson("https://www.omdbapi.com/?apikey=${Net.enc(settings.omdbKey.trim())}&i=$imdbId").obj()
                 if (o != null) {
                     val rt = o["Ratings"].arr()?.mapNotNull { it.obj() }
                         ?.firstOrNull { it.str("Source") == "Rotten Tomatoes" }?.str("Value")?.removeSuffix("%")?.toIntOrNull()
@@ -211,7 +242,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
         val d = runCatching { tmdb("/tv/$id/season/$season") }.getOrNull() ?: return emptyMap()
         val imdbRatings = HashMap<Int, Double>()
         if (meta.imdbId != null && settings.omdbKey.isNotBlank()) runCatching {
-            Net.getJson("https://www.omdbapi.com/?apikey=${Net.enc(settings.omdbKey.trim())}&i=${meta.imdbId}&Season=$season")
+            getJson("https://www.omdbapi.com/?apikey=${Net.enc(settings.omdbKey.trim())}&i=${meta.imdbId}&Season=$season")
                 .obj()?.get("Episodes").arr()?.mapNotNull { it.obj() }?.forEach { e ->
                     val n = e.int("Episode"); val r = e.dbl("imdbRating")
                     if (n != null && r != null) imdbRatings[n] = r
@@ -259,5 +290,9 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
 
     /** All cached metadata; used for person matching and searching by actor. */
     fun all(): Map<String, Meta> = cache
+
+    private companion object {
+        const val BUMP_MS = 700L
+    }
 }
 
