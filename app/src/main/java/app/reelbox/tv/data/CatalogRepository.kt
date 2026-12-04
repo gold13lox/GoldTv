@@ -311,7 +311,9 @@ class CatalogRepository(private val context: Context) {
         val episodeGroups = LinkedHashMap<String, MutableList<Pair<Raw, Normalizer.Parsed>>>()
 
         for (r in raw) {
-            val p = Normalizer.parse(r.name)
+            val parsed = Normalizer.parse(r.name)
+            // Live: also drop copy/quality/country tags so "CA: TSN 1 HD", "TSN1 FHD", "TSN 1 (Backup)" merge.
+            val p = if (r.kind == Kind.LIVE) parsed.copy(title = Normalizer.liveTitle(r.name)) else parsed
             val year = p.year ?: r.year
             // M3U series: one line per episode → group under the show.
             if (r.kind == Kind.SERIES && r.seriesId == null && p.season != null) {

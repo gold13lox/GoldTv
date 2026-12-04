@@ -40,7 +40,7 @@ fun LiveExtrasSettings() {
         LiveLabel("Hide channels that don't work")
         LiveChoices(listOf(true to "Hide", false to "Show, dimmed"), s.hideDeadChannels) { v -> set { it.copy(hideDeadChannels = v) } }
         Text(
-            "A channel that fails to start twice in a row is marked offline. GoldTv only learns this from what you " +
+            "A channel that fails to start (after trying all its sources) is marked offline. GoldTv only learns this from what you " +
                 "watch (it never scans in the background, so it can't use up your provider's connections) and tries " +
                 "offline channels again after 24 hours. Favourites are never hidden. Hold OK on a group in Live TV " +
                 "to check its channels now.",

@@ -1,6 +1,8 @@
 package app.reelbox.tv.ui.screens.live
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -103,6 +105,14 @@ internal fun ProgressLine(p: Programme, clock: State<Long>, modifier: Modifier =
 }
 
 /**
+ * Focused rows scroll a name that doesn't fit (marquee), after a short pause; other rows end in "…".
+ * The marquee only runs while the text is too wide, so short names stay put.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal fun Modifier.marqueeWhen(focused: Boolean): Modifier =
+    if (focused) basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 900) else this
+
+/**
  * One TiviMate-style row: number · logo · name, then a mini guide (now + progress, next).
  * Recomposes only when its own inputs change or its now/next programme flips over.
  */
@@ -154,22 +164,22 @@ internal fun ChannelRow(
                     }
                 }
                 .alpha(if (!offline) 1f else if (focused) 0.8f else 0.45f)
-                .padding(horizontal = 8.dp),
+                .padding(start = 4.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                number?.toString() ?: "", Modifier.width(34.dp), textAlign = TextAlign.End,
+                number?.toString() ?: "", Modifier.width(30.dp), textAlign = TextAlign.End,
                 color = if (previewing) accent else Faint, fontSize = 12.sp, style = TabularNumbers,
                 fontWeight = if (previewing) FontWeight.Bold else FontWeight.Medium, maxLines = 1,
             )
-            Spacer(Modifier.width(10.dp))
-            ChannelLogo(ch.poster, Modifier.width(44.dp).height(26.dp))
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
+            ChannelLogo(ch.poster, Modifier.width(42.dp).height(26.dp))
+            Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        ch.title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        color = GoldTokens.TextHi, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        ch.title, Modifier.weight(1f).marqueeWhen(focused), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        color = GoldTokens.TextHi, maxLines = 1, overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
                     )
                     if (offline) OfflineTag(Modifier.padding(start = 4.dp))
                     if (catchup) CatchupBadge(Modifier.padding(start = 4.dp))
@@ -227,15 +237,15 @@ internal fun GroupRow(
                 )
                 // Selected group: accent bar on the left edge.
                 .drawBehind { if (selected) drawRect(accent, size = Size(3.dp.toPx(), size.height)) }
-                .padding(horizontal = 10.dp, vertical = 9.dp),
+                .padding(start = 8.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                groupLabel(group), Modifier.weight(1f), fontSize = 13.sp,
+                groupLabel(group), Modifier.weight(1f).marqueeWhen(focused), fontSize = 13.sp,
                 color = if (focused || selected) GoldTokens.TextHi else Dim,
                 fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 1, overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
             Text(
                 "$count", fontSize = 11.sp, style = TabularNumbers,
@@ -250,10 +260,13 @@ internal fun GroupRow(
  * Registered under [HIDDEN_TOGGLE_KEY] so focus can enter the list on it when every channel is hidden.
  */
 @Composable
-internal fun HiddenToggleRow(count: Int, showing: Boolean, registry: FocusRegistry, onClick: () -> Unit) {
+internal fun HiddenToggleRow(
+    count: Int, showing: Boolean, registry: FocusRegistry, onClick: () -> Unit, onFocused: () -> Unit = {},
+) {
     val requester = rememberRegisteredRequester(registry, HIDDEN_TOGGLE_KEY)
     Focusable(
         onClick = onClick,
+        onFocused = onFocused,
         modifier = Modifier.fillMaxWidth().height(44.dp).focusRequester(requester),
         shape = GoldTokens.ShapeS,
         focusScale = 1f,
