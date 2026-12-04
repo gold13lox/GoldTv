@@ -62,7 +62,7 @@ Version 0.1 · Kotlin · Jetpack Compose · Media3/ExoPlayer
 
 You need **Android Studio** (free): https://developer.android.com/studio . Run the installer and keep the default options.
 
-1. Open Android Studio → **Open** → choose this folder: `Documents\Reelbox`. If it asks, click **Trust Project**.
+1. Open Android Studio → **Open** → choose this project folder. If it asks, click **Trust Project**.
 2. Wait for "Gradle sync" at the bottom to finish. The first time downloads a lot (10–15 min). If Windows Firewall asks about Java or Android Studio, click **Allow**. If Studio offers to install missing SDK pieces or upgrade the Android Gradle Plugin, accept.
 3. **Test on an emulator first:** Device Manager (phone icon, right edge) → **+** → **Create Virtual Device** → *TV* → *Television (1080p)* → pick the recommended system image → Finish. Select it in the device dropdown at the top and press the green **▶ Run**.
 4. **Install on a Fire TV Stick:**
@@ -74,7 +74,7 @@ You need **Android Studio** (free): https://developer.android.com/studio . Run t
 
    - On the TV, tick **Always allow** and press OK. The Fire TV now appears in the device dropdown → **▶ Run**.
    - The PC and the Fire TV must be on the same Wi-Fi.
-5. **Make a shareable APK:** Build → Generate App Bundles or APKs → Generate APKs. The file lands in `Documents\Reelbox\app\build\outputs\apk\debug\`.
+5. **Make a shareable APK:** Build → Generate App Bundles or APKs → Generate APKs. The file lands in `app\build\outputs\apk\debug\`.
 
 On a Mac the steps are the same; the adb command is `~/Library/Android/sdk/platform-tools/adb connect 192.168.x.x:5555`.
 
