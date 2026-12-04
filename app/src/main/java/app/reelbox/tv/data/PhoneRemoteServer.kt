@@ -584,8 +584,9 @@ h3{margin:22px 0 8px;font-size:15px;color:var(--dim);font-weight:600}
 <section id="report" class="hide">
 <h3>Latest crash report</h3>
 <pre id="crash" class="crash">Loading…</pre>
+<button class="primary" id="crashGh">Send to GitHub</button>
 <button class="primary" id="crashCopy">Copy</button>
-<div class="hint">Paste it into your chat with Claude so it can be fixed.</div>
+<div class="hint">Send to GitHub opens a ready-made report on GitHub: just tap Submit. Logins, server addresses and keys are already removed. Or copy it and paste it into your chat with Claude.</div>
 </section>
 <nav id="nav" class="hide"><button data-tab="search">Search</button><button data-tab="remote">Remote</button><button data-tab="profiles">Profiles</button><button data-tab="report">Report</button></nav>
 <div id="flash"></div>
@@ -643,6 +644,10 @@ el('tt').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDef
 Array.prototype.forEach.call(document.querySelectorAll('nav button'),function(b){b.addEventListener('click',function(){show(b.getAttribute('data-tab'))})});
 function loadCrash(){fetch('/api/crash',{credentials:'same-origin'}).then(function(r){if(needPin(r))throw 0;return r.json()})
 .then(function(j){el('crash').textContent=j.text||'No crashes recorded.'}).catch(function(){})}
+el('crashGh').addEventListener('click',function(){var t=el('crash').textContent;if(!t||t.indexOf('GoldTv crash')<0){flash('No crash to send');return}
+var first=(t.split('\n').filter(function(l){return /Exception|Error/.test(l)})[0]||'crash').trim().slice(0,90);
+var body='Sent from the GoldTv phone remote.\n\n```text\n'+t.slice(0,5500)+'\n```';
+window.open('https://github.com/gold13lox/GoldTv/issues/new?title='+encodeURIComponent('Crash: '+first)+'&body='+encodeURIComponent(body),'_blank')});
 el('crashCopy').addEventListener('click',function(){var t=el('crash').textContent;
 if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(function(){flash('Copied')})}
 else{var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();try{document.execCommand('copy');flash('Copied')}catch(e){flash('Select the text and copy it')}a.remove()}});

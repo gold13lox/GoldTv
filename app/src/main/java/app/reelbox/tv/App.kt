@@ -38,6 +38,7 @@ class App : Application(), ImageLoaderFactory {
         }
         app.reelbox.tv.net.NetworkMonitor.start(this)
         app.reelbox.tv.data.Updater.start(this)
+        app.reelbox.tv.data.CrashReports.uploadPending()
         app.reelbox.tv.data.PhoneRemoteServer.install(this)
         app.reelbox.tv.data.trakt.TraktSync.start(this)
     }

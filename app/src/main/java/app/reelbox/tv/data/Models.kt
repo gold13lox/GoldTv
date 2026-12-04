@@ -250,6 +250,8 @@ data class AppSettings(
     val traktUser: String = "",
     // Phone remote: a web page on the home network for searching / typing / voice dictation from a phone.
     val phoneRemoteEnabled: Boolean = true,
+    /** Optional fine-grained GitHub token (Issues: read & write on the GoldTv repo) so crash reports post themselves. */
+    val githubCrashToken: String = "",
 )
 
 @Serializable
