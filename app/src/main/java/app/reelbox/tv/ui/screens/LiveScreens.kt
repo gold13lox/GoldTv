@@ -50,6 +50,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -70,6 +71,7 @@ import app.reelbox.tv.data.GenreClassifier
 import app.reelbox.tv.data.Programme
 import app.reelbox.tv.data.RecStatus
 import app.reelbox.tv.data.Recorder
+import app.reelbox.tv.player.LiveHandoff
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.Screen
@@ -196,7 +198,7 @@ fun LiveTab(vm: AppViewModel) {
         Row(Modifier.fillMaxSize().padding(top = 18.dp, end = 18.dp)) {
             GroupsPane(
                 ctrl, groups, counts, group,
-                Modifier.width(150.dp).fillMaxHeight().background(GoldTokens.Panel.copy(alpha = 0.88f), GoldTokens.ShapeM),
+                Modifier.panelSlide().width(150.dp).fillMaxHeight().background(GoldTokens.Panel.copy(alpha = 0.88f), GoldTokens.ShapeM),
                 modeLabel = when {
                     sortingCountries -> "Sorting by country…"
                     countriesFound -> if (byCountry) "⇄  By type" else "⇄  By country"
@@ -216,7 +218,7 @@ fun LiveTab(vm: AppViewModel) {
             Spacer(Modifier.width(8.dp))
             ChannelsPane(
                 ctrl, group, shown, numbers, favs, guide, clock, listState,
-                Modifier.weight(1f).fillMaxHeight(),
+                Modifier.weight(1f).fillMaxHeight().panelSlide(),
                 dead = dead, offlineInGroup = offlineInGroup,
                 onToggleHidden = {
                     val showing = !ctrl.showHidden
@@ -266,6 +268,15 @@ fun LiveTab(vm: AppViewModel) {
             },
         )
     }
+}
+
+/**
+ * Back from full screen: the groups and channels slide in from the left while the picture shrinks into
+ * the preview (LiveHandoff.progress, 1 when nothing is animating). Read in the draw phase only. The
+ * preview column is left alone: it holds a SurfaceView, which must not sit under a moving layer.
+ */
+private fun Modifier.panelSlide(): Modifier = graphicsLayer {
+    translationX = -(1f - LiveHandoff.progress) * 36.dp.toPx()
 }
 
 /** Resting on a group for a moment shows its channels (TiviMate behaviour) without pressing OK. */

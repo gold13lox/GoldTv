@@ -70,6 +70,8 @@ import app.reelbox.tv.net.VpnGate
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.PlayRequest
+import app.reelbox.tv.ui.Screen
+import app.reelbox.tv.ui.Tab
 import app.reelbox.tv.ui.TabularNumbers
 import app.reelbox.tv.ui.components.Focusable
 import app.reelbox.tv.ui.components.VSpace
@@ -132,6 +134,9 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     val healthPlayedMs = remember { longArrayOf(0L) }
     /** HTTP status of the last playback error (0 = none / not HTTP). */
     val lastHttpCode = remember { intArrayOf(0) }
+    // ---- Back to Live TV without a reconnect (see LiveHandoff): [0] = the player now belongs to the hand-off ----
+    val handedOff = remember { booleanArrayOf(false) }
+    val listenerRef = remember { arrayOfNulls<Player.Listener>(1) }
 
     // ---- smooth playback / self-heal state ----
     var reconnects by remember { mutableIntStateOf(0) }
@@ -269,7 +274,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
 
     /** One step up the recovery ladder: reconnect → other source → give up (bounded by StallWatchdog). */
     fun heal(reason: String, fatal: Boolean = false, detail: String? = null) {
-        if (errorText != null || vpnBlocked) return
+        if (errorText != null || vpnBlocked || handedOff[0]) return
         if (offlineNow()) { waitingForNet = true; return }
         when (watchdog.nextStep(fatal)) {
             StallWatchdog.Action.RECONNECT -> reconnect()
@@ -356,6 +361,33 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         return duration - len
     }
 
+    /**
+     * Back on a live channel opened from Live TV: the stream keeps playing and shrinks into the preview
+     * window instead of being torn down and reconnected there. Anything unusual (error, VPN gate, not
+     * playing, opened from elsewhere) falls back to a plain pop.
+     */
+    fun canRetract(): Boolean {
+        if (!req.isLive || req.isCatchup || errorText != null || vpnBlocked || waitingForNet) return false
+        if (loadedUrl.isEmpty() || player.playerError != null) return false
+        val st = player.playbackState
+        if (st != Player.STATE_READY && st != Player.STATE_BUFFERING) return false
+        if (VpnGate.isNetworkUrl(loadedUrl) && !VpnGate.canPlay()) return false
+        val s = vm.stack
+        return s.size >= 2 && s[s.size - 2] == Screen.Main && vm.tab == Tab.LIVE && s.last() is Screen.Player
+    }
+
+    fun retractToLive(): Boolean {
+        if (handedOff[0] || !canRetract()) return false
+        handedOff[0] = true
+        // From here this screen must not touch the player: no healing, reconnects or stats.
+        healJob[0]?.cancel()
+        healing = false
+        listenerRef[0]?.let { player.removeListener(it) }
+        player.removeAnalyticsListener(stats)
+        LiveHandoff.begin(player, req.itemKey, loadedUrl, vm.current)
+        return true
+    }
+
     // ---- (re)load whenever the request changes: first open, next episode, channel zap ----
     LaunchedEffect(req) {
         rebuffers.clear()
@@ -432,6 +464,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             }
         }
         player.addListener(listener)
+        listenerRef[0] = listener
         activity.keepScreenOn(true)
         // A manual "Check this group" must never compete with real playback for the provider's connections.
         Graph.health.stopCheck("Stopped: playback started.")
@@ -439,7 +472,13 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             healJob[0]?.cancel()
             saveProgress()
             player.removeListener(listener)
-            player.release()
+            if (handedOff[0]) {
+                // The Live TV preview owns it now. Only unhook our view (it won't clear the surface the
+                // overlay/preview has already taken over).
+                runCatching { playerViewRef[0]?.player = null }
+            } else {
+                player.release()
+            }
             DisplayModeMatcher.restore(activity)
             activity.keepScreenOn(false)
         }
@@ -449,7 +488,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     LaunchedEffect(Unit) {
         while (true) {
             delay(1_000)
-            if (errorText != null || vpnBlocked) continue
+            if (errorText != null || vpnBlocked || handedOff[0]) continue
             if (waitingForNet) {
                 if (!offlineNow()) resumeAfterNetwork()
                 continue
@@ -465,12 +504,14 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         NetworkMonitor.changes.collectLatest {
             withContext(Dispatchers.IO) { PlayerFactory.onNetworkChanged() }
             delay(1_200) // VPNs often flap for a moment while (re)connecting or switching server
+            if (handedOff[0]) return@collectLatest
             if (offlineNow()) waitingForNet = true else resumeAfterNetwork()
         }
     }
     // ---- "Only play when VPN is on": stop the moment the VPN drops, carry on when it's back ----
     LaunchedEffect(Unit) {
         VpnGate.blocked.collect { blocked ->
+            if (handedOff[0]) return@collect
             if (blocked && req.variants.any { VpnGate.isNetworkUrl(it.url) }) {
                 if (!vpnBlocked) {
                     healJob[0]?.cancel()
@@ -488,7 +529,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         }
     }
     LaunchedEffect(online) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || handedOff[0]) return@LaunchedEffect
         if (!online) waitingForNet = true
         else if (waitingForNet) resumeAfterNetwork()
     }
@@ -499,6 +540,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         var matchedFps = 0f
         while (true) {
             delay(500)
+            if (handedOff[0]) continue
             position = player.currentPosition
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             if (++tick % 20 == 0) saveProgress()
@@ -540,6 +582,8 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     // ---- remote keys ----
     DisposableEffect(Unit) {
         activity.keyInterceptor = handler@{ e ->
+            // Retracting into Live TV: this screen is on its way out, swallow everything until it's gone.
+            if (handedOff[0]) return@handler true
             val pv = playerViewRef[0]
             val code = e.keyCode
             val down = e.action == KeyEvent.ACTION_DOWN
@@ -609,7 +653,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                     else false
                 }
                 KeyEvent.KEYCODE_BACK -> {
-                    if (down) { if (controllerVisible) pv?.hideController() else vm.pop() }
+                    if (down) { if (controllerVisible) pv?.hideController() else if (!retractToLive()) vm.pop() }
                     true
                 }
                 else -> false

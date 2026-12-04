@@ -32,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -53,6 +55,7 @@ import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.data.Catchup
 import app.reelbox.tv.data.Programme
 import app.reelbox.tv.net.VpnGate
+import app.reelbox.tv.player.LiveHandoff
 import app.reelbox.tv.player.PlayerFactory
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.GoldTokens
@@ -79,6 +82,11 @@ private class PreviewTarget(val key: String, val urls: List<String>) {
  * so holding Down doesn't open dozens of connections. It starts muted and gets sound once the picture
  * is up. Stopped when the app goes to the background, released when the tab leaves composition
  * (which includes going full screen: the player screen replaces the main screen).
+ *
+ * Back from full screen: the full-screen player is handed over still playing ([LiveHandoff]) and used
+ * here instead of a new one, so the channel carries on without reconnecting. While the retraction
+ * overlay shows its picture over this window, our own view stays detached (one surface per player); it
+ * takes the picture back as soon as the preview changes stream, stops, fails, or the overlay goes.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -93,15 +101,27 @@ internal fun LivePreviewPane(
 ) {
     val ctx = LocalContext.current
     val settings = remember { Graph.store.state.value.settings }
+    // The stream just watched full screen, still playing (null when there's none or it can't carry on).
+    val handed = remember { LiveHandoff.take() }
     val exo = remember {
         // Multi-view tile profile: small buffers and byte cap, no display-mode switching. Right for a
         // 270dp preview on a 1 GB stick, and it starts fast.
-        PlayerFactory.build(ctx, settings, PlayerFactory.Mode.TILE, null).apply { volume = 0f }
+        handed?.player ?: PlayerFactory.build(ctx, settings, PlayerFactory.Mode.TILE, null).apply { volume = 0f }
     }
     var status by remember { mutableStateOf(PreviewStatus.IDLE) }
     val target = remember { arrayOfNulls<PreviewTarget>(1) }
+    /** False while the retraction overlay still shows the handed-over picture (one surface per player). */
+    var attachVideo by remember { mutableStateOf(handed == null) }
+
+    /** Our view shows the picture from now on; the overlay goes (a stream change hides the switch). */
+    fun reclaimVideo() {
+        if (attachVideo) return
+        attachVideo = true
+        LiveHandoff.finish(exo)
+    }
 
     fun startUrl(t: PreviewTarget) {
+        reclaimVideo()
         exo.setMediaItem(PlayerFactory.mediaItem(t.urls[t.index], live = true, preset = "low"))
         exo.prepare()
         exo.playWhenReady = true
@@ -109,6 +129,7 @@ internal fun LivePreviewPane(
     }
 
     fun start(ch: CatalogItem) {
+        reclaimVideo()
         val t = PreviewTarget(ch.key, vm.ordered(ch.variants).map { PlayerFactory.liveUrlFor(it.url, settings.liveFormat) })
         target[0] = t
         ctrl.previewKey = ch.key
@@ -131,8 +152,20 @@ internal fun LivePreviewPane(
 
     DisposableEffect(exo) {
         ctrl.previewPlayer = exo
+        if (handed != null) {
+            // Carry on with the handed-over stream: same channel, same source, no prepare.
+            val ch = Graph.catalog.catalog.value.byKey[handed.key]
+            val urls = ch?.let { c -> vm.ordered(c.variants).map { PlayerFactory.liveUrlFor(it.url, settings.liveFormat) } }.orEmpty()
+            val all = if (handed.url in urls) urls else listOf(handed.url) + urls
+            target[0] = PreviewTarget(handed.key, all).apply { index = all.indexOf(handed.url).coerceAtLeast(0) }
+            ctrl.previewKey = handed.key
+            if (ch != null) ctrl.previewTarget = ch
+            status = if (exo.playbackState == Player.STATE_READY) PreviewStatus.PLAYING else PreviewStatus.LOADING
+        }
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                // Stopped from anywhere (full screen, group check, app in background): our view takes the picture.
+                if (playbackState == Player.STATE_IDLE) reclaimVideo()
                 when (playbackState) {
                     Player.STATE_READY -> status = PreviewStatus.PLAYING
                     Player.STATE_BUFFERING -> if (status != PreviewStatus.PLAYING) status = PreviewStatus.LOADING
@@ -146,6 +179,7 @@ internal fun LivePreviewPane(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                reclaimVideo()
                 val t = target[0]
                 if (t != null && t.index + 1 < t.urls.size) {
                     t.index++
@@ -164,6 +198,7 @@ internal fun LivePreviewPane(
         onDispose {
             exo.removeListener(listener)
             if (ctrl.previewPlayer === exo) ctrl.previewPlayer = null
+            LiveHandoff.finish(exo) // drop a retraction overlay still showing this player
             exo.release()
         }
     }
@@ -191,6 +226,15 @@ internal fun LivePreviewPane(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Handed-over stream: whenever the overlay goes away by itself (left Live TV, never found this
+    // window…), our view takes the picture.
+    if (handed != null) {
+        LaunchedEffect(exo) {
+            snapshotFlow { LiveHandoff.display === exo }.first { !it }
+            attachVideo = true
+        }
     }
 
     // Play only the channel picked with OK (or the one you came back from full screen / typed the number of);
@@ -238,11 +282,14 @@ internal fun LivePreviewPane(
                 .border(1.dp, GoldTokens.LineStrong, GoldTokens.ShapeM)
                 .padding(4.dp),
         ) {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
+                    // Where Back from full screen shrinks the picture to.
+                    .onGloballyPositioned { LiveHandoff.previewBounds = it.boundsInRoot() },
+            ) {
                 AndroidView(
                     factory = { c ->
                         PlayerView(c).apply {
-                            player = exo
                             useController = false
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
@@ -255,6 +302,7 @@ internal fun LivePreviewPane(
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
+                    update = { v -> if (attachVideo && v.player !== exo) v.player = exo },
                 )
                 val overlay = when {
                     status == PreviewStatus.BLOCKED -> "VPN required"

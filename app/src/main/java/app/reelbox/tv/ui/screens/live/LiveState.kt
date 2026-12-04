@@ -20,6 +20,7 @@ import androidx.media3.common.Player
 import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.data.GenreClassifier
+import app.reelbox.tv.player.LiveHandoff
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.Screen
 import kotlinx.coroutines.delay
@@ -63,7 +64,9 @@ internal object LiveMemory {
         restoreFocus = true
     }
 
-    fun takeRestore(): String? = if (restoreFocus) {
+    /** [handedKey]: channel coming back still playing from full screen (may differ after zapping there). */
+    fun takeRestore(handedKey: String? = null): String? = if (restoreFocus) {
+        if (handedKey != null) onPlay(handedKey) // focus, and "previous channel", follow a zap made full screen
         restoreFocus = false
         focusKey
     } else null
@@ -278,7 +281,7 @@ internal class LiveController(private val vm: AppViewModel) {
     /** Group under the focus in the groups pane; selected after a short dwell. */
     var focusedGroup by mutableStateOf<String?>(null)
     /** Channel key the list should move focus to (number jump, group OK, Back from full screen). */
-    var pendingFocus by mutableStateOf(LiveMemory.takeRestore())
+    var pendingFocus by mutableStateOf(LiveMemory.takeRestore(LiveHandoff.channelKey))
     var typed by mutableStateOf("")
         private set
     var actionsFor by mutableStateOf<CatalogItem?>(null)

@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.reelbox.tv.Graph
+import app.reelbox.tv.player.LiveRetractOverlay
 import app.reelbox.tv.player.MultiViewScreen
 import app.reelbox.tv.player.PlayerScreen
 import app.reelbox.tv.ui.screens.MainScreen
@@ -49,6 +50,8 @@ fun ReelboxApp(vm: AppViewModel = viewModel()) {
                 is Screen.Player -> PlayerScreen(vm, s.req)
                 Screen.MultiView -> MultiViewScreen(vm)
             } }
+            // Back from full-screen live TV: the picture shrinks into the Live TV preview (only while that runs).
+            LiveRetractOverlay(vm)
             vm.toast?.let { msg ->
                 LaunchedEffect(msg) { delay(3500); vm.toast = null }
                 Text(
