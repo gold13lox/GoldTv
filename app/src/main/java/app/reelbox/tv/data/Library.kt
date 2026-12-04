@@ -31,6 +31,40 @@ class Library(
 
     fun sortValue(item: CatalogItem): Double = rating(item)?.value ?: 0.0
 
+    /**
+     * How good a title really is, 0–10, ignoring the provider's own order (providers push
+     * whatever is new or paid-for to the top). Blends IMDb, Rotten Tomatoes and TMDB, and
+     * shrinks ratings that come from only a few TMDB votes towards an average 6.0, so an
+     * obscure title with five 10/10 votes doesn't beat a real classic. 0 = no real data.
+     */
+    fun quality(item: CatalogItem): Double {
+        val m = meta.get(item.key) ?: return 0.0
+        var sum = 0.0
+        var w = 0.0
+        m.imdb?.let { sum += it * 1.0; w += 1.0 }
+        m.rottenTomatoes?.let { sum += (it / 10.0) * 0.6; w += 0.6 }
+        m.tmdb?.let { t ->
+            val votes = m.tmdbVotes
+            val shrunk = if (votes > 0) (t * votes + 6.0 * 150) / (votes + 150) else t
+            val weight = if (m.imdb != null) 0.4 else if (votes in 1..49) 0.3 else 0.8
+            sum += shrunk * weight; w += weight
+        }
+        return if (w == 0.0) 0.0 else sum / w
+    }
+
+    /** Streaming services for this title: TMDB data plus the provider's own category name. */
+    fun services(item: CatalogItem): List<String> {
+        val fromMeta = meta.get(item.key)?.services ?: emptyList()
+        val fromCats = item.categories.mapNotNull { Services.fromCategory(it) }
+        return if (fromCats.isEmpty()) fromMeta else (fromMeta + fromCats).distinct()
+    }
+
+    /** Has a rating from a real source (IMDb/RT, or TMDB with enough votes). */
+    fun wellRated(item: CatalogItem): Boolean {
+        val m = meta.get(item.key) ?: return false
+        return m.imdb != null || m.rottenTomatoes != null || (m.tmdb != null && (m.tmdbVotes == 0 || m.tmdbVotes >= 50))
+    }
+
     // ---- parental filtering ----
 
     private val familyGenres = setOf("Animation", "Family", "Kids", "Anime")

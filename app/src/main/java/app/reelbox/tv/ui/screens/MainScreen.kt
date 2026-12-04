@@ -1,5 +1,6 @@
 package app.reelbox.tv.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +50,7 @@ import app.reelbox.tv.data.Kind
 import app.reelbox.tv.data.Library
 import app.reelbox.tv.data.LoadState
 import app.reelbox.tv.data.PersonRef
+import app.reelbox.tv.data.Services
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.LocalAppearance
 import app.reelbox.tv.ui.Screen
@@ -248,13 +251,148 @@ fun RatingPill(label: String, value: String, bg: Color, fg: Color) {
 
 private enum class Sort(val label: String) { RATING("Top rated"), ADDED("Recently added"), AZ("A–Z"), YEAR("Newest") }
 
+// ============================ MOVIES / SERIES (Netflix-style) ============================
+
+/**
+ * Movies / Series tab: a big hero that follows focus, then rows chosen by real ratings
+ * (IMDb / Rotten Tomatoes / TMDB) instead of the provider's own order. "Browse by genre"
+ * opens a full grid with a genre list on the left.
+ */
 @Composable
 fun BrowseTab(vm: AppViewModel, kind: Kind) {
+    var gridGenre by remember(kind) { mutableStateOf<String?>(null) }
+    var gridOpen by remember(kind) { mutableStateOf(false) }
+    if (gridOpen) {
+        BrowseGrid(vm, kind, gridGenre) { gridOpen = false }
+        return
+    }
+    val lib = Graph.library
+    val p = vm.profile
+    val catalog by Graph.catalog.catalog.collectAsState()
+    val state by Graph.store.state.collectAsState()
+    val pdata = p?.let { state.profileData[it.id] }
+    var hero by remember(kind) { mutableStateOf<CatalogItem?>(null) }
+
+    val rows by produceState(emptyList<Library.Row>(), catalog, p, pdata, kind) {
+        while (true) {
+            value = withContext(Dispatchers.Default) { buildBrowseRows(vm, kind) }
+            if (hero == null) hero = value.firstOrNull()?.items?.firstOrNull()
+            delay(120_000) // ratings arrive in the background; re-rank every couple of minutes
+        }
+    }
+    val genreChips by produceState(emptyList<String>(), catalog, p, kind, rows.size) {
+        value = withContext(Dispatchers.Default) {
+            val items = if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p)
+            val counts = HashMap<String, Int>()
+            items.forEach { i -> lib.genres(i).forEach { counts[it] = (counts[it] ?: 0) + 1 } }
+            GenreClassifier.MOVIE_GENRES.filter { (counts[it] ?: 0) > 0 }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Graph.meta.version.collectAsState().value
+        Backdrop(hero?.let { lib.backdrop(it) })
+        Column(Modifier.fillMaxSize()) {
+            Hero(hero, Modifier.height(230.dp).fillMaxWidth())
+            if (rows.isEmpty()) Centered("Picking the good stuff…")
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 60.dp)) {
+                item(key = "browse") {
+                    Column {
+                        SectionTitle("Browse", Modifier.padding(start = 40.dp))
+                        LazyRow(contentPadding = PaddingValues(horizontal = 40.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item { Chip("🔍 Search", false, { vm.tab = Tab.SEARCH }) }
+                            item { Chip(if (kind == Kind.MOVIE) "All movies" else "All series", false, { gridGenre = null; gridOpen = true }) }
+                            items(genreChips, key = { it }) { g -> Chip(g, false, { gridGenre = g; gridOpen = true }) }
+                        }
+                    }
+                }
+                items(rows, key = { it.title }) { row ->
+                    ItemRow(
+                        row,
+                        onClick = { vm.open(it) },
+                        onFocused = { hero = it },
+                        onLongClick = { vm.toggleFavorite(it.key); vm.say(if (vm.isFavorite(it.key)) "Added to My list" else "Removed from My list") },
+                        progress = { item -> p?.let { pr -> Graph.store.data(pr.id).history[item.key]?.fraction } },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Rows for the Movies / Series tab, ranked by [Library.quality], not provider order. */
+private fun buildBrowseRows(vm: AppViewModel, kind: Kind): List<Library.Row> {
+    val lib = Graph.library
+    val p = vm.profile ?: return emptyList()
+    val pool = if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p)
+    if (pool.isEmpty()) return emptyList()
+    val noun = if (kind == Kind.MOVIE) "movies" else "series"
+    val nowYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+    // Rotate the picks once a day so the rows don't show the same 30 titles forever.
+    val daySeed = (System.currentTimeMillis() / 86_400_000L)
+    fun fresh(items: List<CatalogItem>, n: Int = 30, deep: Int = 90): List<CatalogItem> {
+        val top = items.sortedByDescending { lib.quality(it) }.take(deep)
+        if (top.size <= n) return top
+        val keep = top.take(n / 3) // the very best always stay
+        val rest = top.drop(n / 3).shuffled(java.util.Random(daySeed + items.size))
+        return keep + rest.take(n - keep.size)
+    }
+    val rated = pool.filter { lib.wellRated(it) }
+    val q = HashMap<String, Double>(rated.size * 2).apply { rated.forEach { put(it.key, lib.quality(it)) } }
+    fun qual(i: CatalogItem) = q[i.key] ?: 0.0
+
+    val rows = ArrayList<Library.Row>()
+    rows += Library.Row("Continue watching", lib.continueWatching(p.id).filter { it.kind == kind })
+    lib.becauseYouWatched(p.id, p)?.let { r ->
+        val same = r.items.filter { it.kind == kind }
+        if (same.size >= 4) rows += Library.Row(r.title, same)
+    }
+    // New arrivals, but only the ones that are actually any good.
+    val newGood = lib.recentlyAdded(pool, 300).filter { qual(it) >= 6.6 }
+    rows += Library.Row("New & worth watching", newGood.sortedByDescending { qual(it) }.take(30))
+    // Netflix-style numbered Top 10 from what's trending on TMDB today, if it's in your playlist.
+    lib.itemsForCredits(vm.trending, p).filter { it.kind == kind }.take(10).takeIf { it.size >= 5 }?.let {
+        rows += Library.Row("Top 10 $noun today", it, numbered = true)
+    }
+    rows += Library.Row("Critically acclaimed", fresh(rated.filter { qual(it) >= 7.7 }))
+    // One row per streaming service (Prime Video / Crave style "included with" rows).
+    val byService = HashMap<String, MutableList<CatalogItem>>()
+    pool.forEach { item -> lib.services(item).forEach { s -> byService.getOrPut(s) { ArrayList() }.add(item) } }
+    for (svc in Services.ORDER) {
+        val items = byService[svc] ?: continue
+        if (items.size < 4) continue
+        val ranked = items.sortedWith(compareByDescending<CatalogItem> { qual(it) }.thenByDescending { it.added })
+        rows += Library.Row("On $svc", ranked.take(40))
+    }
+    rows += Library.Row(
+        "Hidden gems",
+        fresh(rated.filter { qual(it) in 7.0..8.3 && (lib.year(it) ?: nowYear) <= nowYear - 3 }, deep = 200)
+            .shuffled(java.util.Random(daySeed)),
+    )
+    rows += Library.Row("Recent hits", fresh(rated.filter { (lib.year(it) ?: 0) >= nowYear - 3 && qual(it) >= 6.8 }))
+    rows += Library.Row("Modern classics", fresh(rated.filter { (lib.year(it) ?: 0) in 2000..(nowYear - 6) && qual(it) >= 7.4 }))
+    rows += Library.Row("All-time classics", fresh(rated.filter { (lib.year(it) ?: 9999) < 2000 && qual(it) >= 7.4 }))
+    lib.favorites(p.id).filter { it.kind == kind && lib.allowed(it, p) }.takeIf { it.isNotEmpty() }?.let {
+        rows += Library.Row("My list", it)
+    }
+    for (g in GenreClassifier.MOVIE_GENRES) {
+        val inGenre = rated.filter { g in lib.genres(it) && qual(it) >= 6.3 }
+        if (inGenre.size >= 6) rows += Library.Row("Best of $g", fresh(inGenre))
+    }
+    rows += Library.Row("Recently added $noun", lib.recentlyAdded(pool))
+    // Before ratings arrive (no TMDB/OMDb key, or first run) fall back to provider data.
+    if (rated.size < 20) rows += Library.Row("Top rated $noun", lib.topRated(pool))
+    return rows.filter { it.items.size >= 3 || it.title == "Continue watching" && it.items.isNotEmpty() }
+}
+
+@Composable
+private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
     val lib = Graph.library
     val catalog by Graph.catalog.catalog.collectAsState()
     val metaVersion by Graph.meta.version.collectAsState()
     val p = vm.profile
-    var genre by remember(kind) { mutableStateOf<String?>(null) }
+    var genre by remember(kind) { mutableStateOf(startGenre) }
     var sort by remember(kind) { mutableStateOf(Sort.RATING) }
 
     // Filtering, counting and sorting 50k+ titles freezes a Fire TV Stick for a second or more:
@@ -277,7 +415,7 @@ fun BrowseTab(vm: AppViewModel, kind: Kind) {
         value = withContext(Dispatchers.Default) {
             val f = g0?.let { g -> src.filter { g in lib.genres(it) } } ?: src
             when (s0) {
-                Sort.RATING -> f.sortedByDescending { lib.sortValue(it) }
+                Sort.RATING -> f.sortedWith(compareByDescending<CatalogItem> { lib.quality(it) }.thenByDescending { lib.sortValue(it) })
                 Sort.ADDED -> f.sortedByDescending { it.added }
                 Sort.AZ -> f.sortedBy { it.title.lowercase() }
                 Sort.YEAR -> f.sortedByDescending { lib.year(it) ?: 0 }
@@ -285,27 +423,125 @@ fun BrowseTab(vm: AppViewModel, kind: Kind) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(top = 24.dp)) {
-        Text(if (kind == Kind.MOVIE) "Movies" else "Series", Modifier.padding(start = 40.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        LazyRow(contentPadding = PaddingValues(horizontal = 40.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { Chip("All (${all.size})", genre == null, { genre = null }) }
-            items(genreCounts, key = { it.first }) { (g, n) -> Chip("$g ($n)", genre == g, { genre = g }) }
-        }
-        LazyRow(contentPadding = PaddingValues(horizontal = 40.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(Sort.entries) { s -> Chip(s.label, sort == s, { sort = s }) }
-        }
-        val w = 140.dp * LocalAppearance.current.cardScale
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(w + 16.dp),
-            contentPadding = PaddingValues(horizontal = 40.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize(),
+    // Pending genre: follows focus in the left list, applied after a short pause so scrolling
+    // through genres with the remote doesn't rebuild the grid on every step.
+    var pendingGenre by remember(kind) { mutableStateOf<String?>(null) }
+    var pendingSet by remember(kind) { mutableStateOf(false) }
+    LaunchedEffect(pendingGenre, pendingSet) {
+        if (!pendingSet) return@LaunchedEffect
+        delay(350)
+        genre = pendingGenre
+        pendingSet = false
+    }
+    var focusedTitle by remember(kind) { mutableStateOf<CatalogItem?>(null) }
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(genre, sort) { runCatching { gridState.scrollToItem(0) } }
+
+    Row(Modifier.fillMaxSize()) {
+        // ---- Left: search, sort and genres (TiviMate-style list) ----
+        LazyColumn(
+            Modifier.width(176.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.03f)),
+            contentPadding = PaddingValues(vertical = 20.dp, horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(shown, key = { it.key }) { item ->
-                PosterCard(
-                    item, onClick = { vm.open(item) }, baseWidth = 140.dp,
-                    onLongClick = { vm.toggleFavorite(item.key); vm.say(if (vm.isFavorite(item.key)) "Added to My list" else "Removed from My list") },
+            item(key = "title") {
+                Text(
+                    if (kind == Kind.MOVIE) "Movies" else "Series",
+                    Modifier.padding(start = 8.dp, bottom = 8.dp),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                )
+            }
+            item(key = "search") { BrowseListItem("🔍  Search", selected = false, onClick = { vm.tab = Tab.SEARCH }) }
+            item(key = "sort") {
+                BrowseListItem("⇅  ${sort.label}", selected = false, onClick = {
+                    sort = Sort.entries[(sort.ordinal + 1) % Sort.entries.size]
+                })
+            }
+            item(key = "gap") { VSpace(8.dp) }
+            item(key = "all") {
+                BrowseListItem(
+                    "All", count = all.size, selected = genre == null,
+                    onClick = { genre = null; pendingSet = false },
+                    onFocused = { pendingGenre = null; pendingSet = true },
+                )
+            }
+            items(genreCounts, key = { "g_" + it.first }) { (g, n) ->
+                BrowseListItem(
+                    g, count = n, selected = genre == g,
+                    onClick = { genre = g; pendingSet = false },
+                    onFocused = { pendingGenre = g; pendingSet = true },
+                )
+            }
+        }
+
+        // ---- Right: info line + compact poster grid (several rows visible at once) ----
+        Column(Modifier.weight(1f).fillMaxHeight().padding(top = 18.dp)) {
+            Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(genre ?: "All", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(
+                    "  ·  ${shown.size} titles  ·  ${sort.label}",
+                    color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp,
+                )
+            }
+            val f = focusedTitle
+            Text(
+                if (f != null) listOfNotNull(f.title, lib.year(f)?.toString()).joinToString("  ·  ") else " ",
+                Modifier.padding(start = 24.dp, top = 4.dp, end = 24.dp),
+                color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (all.isNotEmpty() && shown.isEmpty()) {
+                Centered("Nothing in this genre yet")
+            } else {
+                val w = 108.dp * LocalAppearance.current.cardScale
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(w + 10.dp),
+                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 40.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(shown, key = { it.key }) { item ->
+                        PosterCard(
+                            item, onClick = { vm.open(item) }, baseWidth = 108.dp,
+                            onFocused = { focusedTitle = item },
+                            onLongClick = { vm.toggleFavorite(item.key); vm.say(if (vm.isFavorite(item.key)) "Added to My list" else "Removed from My list") },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One row in the Movies/Series left list: label, optional count, highlighted when selected. */
+@Composable
+private fun BrowseListItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    count: Int? = null,
+    onFocused: (() -> Unit)? = null,
+) {
+    Focusable(onClick, Modifier.fillMaxWidth(), onFocused = onFocused, shape = RoundedCornerShape(8.dp), focusScale = 1.03f) { focused ->
+        val bg = when {
+            focused -> Color.White
+            selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            else -> Color.Transparent
+        }
+        Row(
+            Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                label, Modifier.weight(1f), color = if (focused) Color.Black else Color.White,
+                fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (count != null) {
+                Text(
+                    count.toString(), color = if (focused) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.45f),
+                    fontSize = 12.sp,
                 )
             }
         }

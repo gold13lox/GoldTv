@@ -106,6 +106,12 @@ data class Meta(
     val imdb: Double? = null,
     val rottenTomatoes: Int? = null,
     val tmdb: Double? = null,
+    /** Number of TMDB votes behind [tmdb]; 0 = unknown. Used to ignore ratings from a handful of votes. */
+    val tmdbVotes: Int = 0,
+    /** Streaming services carrying this title (see [Services]); empty = unknown. */
+    val services: List<String> = emptyList(),
+    /** Version of the metadata format; older cached entries are fetched again once. */
+    val schema: Int = 0,
     val cast: List<PersonRef> = emptyList(),
     val directors: List<PersonRef> = emptyList(),
     val runtimeMin: Int? = null,

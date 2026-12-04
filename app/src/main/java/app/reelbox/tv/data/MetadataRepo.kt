@@ -30,6 +30,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Ratings, artwork, cast and genres from TMDB (+ IMDb / Rotten Tomatoes via OMDb).
  * Keys are optional: without them the provider's own info is used.
  */
+
+/** Bump when [Meta] gains fields that need a refetch from TMDB. */
+private const val META_SCHEMA = 2
+
 class MetadataRepo(private val context: Context, private val store: UserStore) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -85,8 +89,14 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
 
     fun get(key: String): Meta? = cache[key]?.takeIf { !it.notFound }
 
+    /** Not cached yet, or cached from TMDB in an older format (e.g. before streaming services were stored). */
+    private fun needsFetch(key: String): Boolean {
+        val m = cache[key] ?: return true
+        return hasTmdb && !m.notFound && m.tmdbId != null && m.schema < META_SCHEMA
+    }
+
     fun request(item: CatalogItem) {
-        if (item.kind == Kind.LIVE || cache.containsKey(item.key) || inFlight.containsKey(item.key)) return
+        if (item.kind == Kind.LIVE || !needsFetch(item.key) || inFlight.containsKey(item.key)) return
         inFlight[item.key] = scope.launch {
             try { gate.withPermit { fetch(item)?.let { put(item.key, it) } } } finally { inFlight.remove(item.key) }
         }
@@ -113,7 +123,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
         backgroundJob = scope.launch {
             for (it in items) {
                 if (!isActive) break
-                if (cache.containsKey(it.key)) continue
+                if (!needsFetch(it.key)) continue
                 gate.withPermit { runCatching { fetch(it) }.getOrNull()?.let { m -> put(it.key, m) } }
                 delay(60) // stay well under TMDB's rate limit
             }
@@ -149,8 +159,15 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
         val id = item.tmdbId ?: search(type, item.title, item.year)
             ?: return Meta(notFound = true, fetchedAt = System.currentTimeMillis())
         val credits = if (type == "tv") "aggregate_credits" else "credits"
-        val d = tmdb("/$type/$id", "&append_to_response=$credits,external_ids,images&include_image_language=en,null")
+        val d = tmdb("/$type/$id", "&append_to_response=$credits,external_ids,images,watch/providers&include_image_language=en,null")
             ?: return null
+        // Which streaming services carry it: Canadian subscriptions first, then US; plus TV networks.
+        val providerResults = d["watch/providers"].obj()?.get("results").obj()
+        val region = providerResults?.get("CA").obj() ?: providerResults?.get("US").obj()
+        val services = (
+            (region?.get("flatrate").arr()?.mapNotNull { it.obj()?.str("provider_name") } ?: emptyList()) +
+                (d["networks"].arr()?.mapNotNull { it.obj()?.str("name") } ?: emptyList())
+            ).mapNotNull { Services.normalize(it) }.distinct()
         val genres = d["genres"].arr()?.mapNotNull { it.obj()?.str("name") } ?: emptyList()
         val c = d[credits].obj()
         val cast = c?.get("cast").arr()?.take(15)?.mapNotNull { e ->
@@ -177,6 +194,9 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
             year = (d.str("release_date") ?: d.str("first_air_date"))?.take(4)?.toIntOrNull(),
             imdbId = imdbId,
             tmdb = d.dbl("vote_average")?.takeIf { it > 0 },
+            tmdbVotes = d.int("vote_count") ?: 0,
+            services = services,
+            schema = META_SCHEMA,
             cast = cast, directors = directors,
             runtimeMin = d.int("runtime") ?: d["episode_run_time"].arr()?.firstOrNull()?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() },
             originalLanguage = d.str("original_language"),
