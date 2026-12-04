@@ -4,6 +4,7 @@ import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import app.reelbox.tv.data.CatalogRepository
+import app.reelbox.tv.data.ChannelHealth
 import app.reelbox.tv.data.EpgRepo
 import app.reelbox.tv.data.ImageLoaders
 import app.reelbox.tv.data.Library
@@ -17,6 +18,7 @@ object Graph {
     lateinit var meta: MetadataRepo
     lateinit var epg: EpgRepo
     lateinit var library: Library
+    lateinit var health: ChannelHealth
 }
 
 class App : Application(), ImageLoaderFactory {
@@ -27,6 +29,7 @@ class App : Application(), ImageLoaderFactory {
         Graph.meta = MetadataRepo(this, Graph.store)
         Graph.epg = EpgRepo(this)
         Graph.library = Library(Graph.catalog, Graph.meta, Graph.store)
+        Graph.health = ChannelHealth(this)
         app.reelbox.tv.net.NetworkMonitor.start(this)
     }
 

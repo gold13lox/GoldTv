@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
+import app.reelbox.tv.data.Catchup
 import app.reelbox.tv.data.GenreClassifier
 import app.reelbox.tv.data.Programme
 import app.reelbox.tv.data.RecStatus
@@ -72,18 +73,23 @@ import app.reelbox.tv.ui.components.Chip
 import app.reelbox.tv.ui.components.Focusable
 import app.reelbox.tv.ui.components.TvButton
 import app.reelbox.tv.ui.components.VSpace
+import app.reelbox.tv.ui.screens.live.CatchupBadge
 import app.reelbox.tv.ui.screens.live.ChannelRow
 import app.reelbox.tv.ui.screens.live.FocusRegistry
 import app.reelbox.tv.ui.screens.live.GROUP_ALL
 import app.reelbox.tv.ui.screens.live.GROUP_DWELL_MS
 import app.reelbox.tv.ui.screens.live.GROUP_FAVORITES
+import app.reelbox.tv.ui.screens.live.GroupCheckDialog
 import app.reelbox.tv.ui.screens.live.GroupRow
+import app.reelbox.tv.ui.screens.live.HIDDEN_TOGGLE_KEY
+import app.reelbox.tv.ui.screens.live.HiddenToggleRow
 import app.reelbox.tv.ui.screens.live.LiveController
 import app.reelbox.tv.ui.screens.live.LiveMemory
 import app.reelbox.tv.ui.screens.live.LivePreviewPane
 import app.reelbox.tv.ui.screens.live.NUMBER_TIMEOUT_MS
 import app.reelbox.tv.ui.screens.live.NumberOverlay
 import app.reelbox.tv.ui.screens.live.Pane
+import app.reelbox.tv.ui.screens.live.applyHidden
 import app.reelbox.tv.ui.screens.live.channelNumbers
 import app.reelbox.tv.ui.screens.live.filterGroup
 import app.reelbox.tv.ui.screens.live.groupCounts
@@ -123,7 +129,20 @@ fun LiveTab(vm: AppViewModel) {
 
     val ctrl = remember(vm) { LiveController(vm) }
     val group = ctrl.group.takeIf { it in groups } ?: GROUP_ALL
-    val shown = remember(group, channels, favs) { filterGroup(channels, favs, group) }
+    // Offline channels (see ChannelHealth): dimmed everywhere, hidden from lists except Favorites while the
+    // setting is on. The channel under the focus is never pulled out from under it; it just dims.
+    LaunchedEffect(Unit) { Graph.health.refresh() }
+    val dead by Graph.health.dead.collectAsState()
+    val hideDead = state.settings.hideDeadChannels
+    val showHidden = ctrl.showHidden
+    val all = remember(group, channels, favs) { filterGroup(channels, favs, group) }
+    val hidden = remember(dead, hideDead, showHidden, group) {
+        if (hideDead && !showHidden) dead - setOfNotNull(LiveMemory.focusKey) else emptySet()
+    }
+    val shown = remember(all, hidden, group) { applyHidden(all, group, hidden) }
+    val offlineInGroup = remember(all, dead, hideDead, group) {
+        if (!hideDead || group == GROUP_FAVORITES || dead.isEmpty()) 0 else all.count { it.key in dead }
+    }
     val clock = rememberMinuteClock()
     val focusManager = LocalFocusManager.current
     SideEffect {
@@ -131,6 +150,7 @@ fun LiveTab(vm: AppViewModel) {
         ctrl.favs = favs
         ctrl.shown = shown
         ctrl.byNumber = byNumber
+        ctrl.hideDead = hideDead
         ctrl.moveLeft = { focusManager.moveFocus(FocusDirection.Left) }
     }
     // A fresh list position per group, starting near the remembered channel.
@@ -143,6 +163,15 @@ fun LiveTab(vm: AppViewModel) {
             ChannelsPane(
                 ctrl, group, shown, numbers, favs, guide, clock, listState,
                 Modifier.weight(1f).fillMaxHeight(),
+                dead = dead, offlineInGroup = offlineInGroup,
+                onToggleHidden = {
+                    val showing = !ctrl.showHidden
+                    ctrl.showHidden = showing
+                    // Land on something sensible: the first offline channel when showing them, the last
+                    // working channel when hiding them again (the toggle row itself jumps around).
+                    ctrl.pendingFocus = if (showing) all.firstOrNull { it.key in dead }?.key
+                    else (all.firstOrNull { it.key == LiveMemory.focusKey && it.key !in dead } ?: all.lastOrNull { it.key !in dead })?.key
+                },
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.width(270.dp).fillMaxHeight()) {
@@ -169,6 +198,19 @@ fun LiveTab(vm: AppViewModel) {
             val gone = i < 0 || (ctrl.group == GROUP_FAVORITES && !vm.isFavorite(ch.key))
             ctrl.pendingFocus = if (!gone) ch.key else (list.getOrNull(i + 1) ?: list.getOrNull(i - 1))?.key
         }, onWatch = { ctrl.play(ch) })
+    }
+    ctrl.groupActionsFor?.let { g ->
+        GroupCheckDialog(
+            vm, g, remember(g, channels, favs) { filterGroup(channels, favs, g) },
+            onBeforeStart = {
+                runCatching { ctrl.previewPlayer?.stop() }
+                ctrl.previewKey = null
+            },
+            onDismiss = {
+                ctrl.groupActionsFor = null
+                ctrl.previewNonce++ // bring the preview back if the check stopped it
+            },
+        )
     }
 }
 
@@ -240,6 +282,7 @@ private fun GroupsPane(
                 registry = registry,
                 onFocused = { ctrl.focusedGroup = it },
                 onClick = { ctrl.selectGroup(it, enterList = true) },
+                onLongClick = { ctrl.groupActionsFor = it },
             )
         }
     }
@@ -257,6 +300,9 @@ private fun ChannelsPane(
     clock: State<Long>,
     listState: LazyListState,
     modifier: Modifier,
+    dead: Set<String> = emptySet(),
+    offlineInGroup: Int = 0,
+    onToggleHidden: () -> Unit = {},
 ) {
     val registry = remember { FocusRegistry() }
     Column(modifier) {
@@ -268,10 +314,10 @@ private fun ChannelsPane(
             Text("  ${shown.size}", fontSize = 13.sp, color = Color.White.copy(alpha = 0.5f))
         }
         Text(
-            "OK watch · hold OK options · 0–9 channel number",
+            "OK watch · hold OK options · 0–9 channel number · hold OK on a group to check it",
             Modifier.padding(start = 4.dp, bottom = 6.dp), fontSize = 11.sp, color = Color.White.copy(alpha = 0.35f), maxLines = 1,
         )
-        if (shown.isEmpty()) {
+        if (shown.isEmpty() && offlineInGroup == 0) {
             Centered(
                 if (group == GROUP_FAVORITES) "No favourite channels yet.\nHold OK on a channel to add it." else "No channels here",
             )
@@ -301,7 +347,19 @@ private fun ChannelsPane(
                         onFocused = { ctrl.onChannelFocused(it) },
                         onClick = { ctrl.play(it) },
                         onLongClick = { ctrl.openActions(it) },
+                        offline = ch.key in dead,
                     )
+                }
+                if (offlineInGroup > 0) {
+                    if (shown.isEmpty()) item(key = "\u0000all-offline", contentType = 2) {
+                        Text(
+                            "Every channel here is marked offline.", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                            fontSize = 13.sp, color = Color.White.copy(alpha = 0.5f),
+                        )
+                    }
+                    item(key = HIDDEN_TOGGLE_KEY, contentType = 1) {
+                        HiddenToggleRow(offlineInGroup, ctrl.showHidden, registry, onToggleHidden)
+                    }
                 }
             }
         }
@@ -318,7 +376,9 @@ private fun ChannelsPane(
         }
         ctrl.rowFocusKey = null
         // The row may need a frame or two to be composed and attached; give up quietly after that.
-        repeat(12) {
+        repeat(12) { attempt ->
+            // Layout info can be a frame old when the list itself just changed (hidden channels shown/hidden).
+            if (attempt == 3 && registry[k] == null) listState.scrollToItem((index - 2).coerceAtLeast(0))
             registry[k]?.let { r -> runCatching { r.requestFocus() } }
             withFrameNanos { }
             // Pane check too: the menu rail grabs focus when the main screen comes back, after which we win.
@@ -367,6 +427,7 @@ fun ChannelActions(vm: AppViewModel, ch: CatalogItem, onDismiss: () -> Unit, onW
 
 // ============================ TV GUIDE ============================
 
+private val GuideCatchupGreen = Color(0xFF6AE08A)
 private val MIN_WIDTH: Dp = 3.dp   // 180 min x 3dp = 540dp, fits beside the menu and channel names
 private const val WINDOW_MIN = 180
 
@@ -410,12 +471,14 @@ fun GuideTab(vm: AppViewModel) {
         LazyColumn(contentPadding = PaddingValues(start = 24.dp, bottom = 40.dp)) {
             items(channels, key = { it.key }, contentType = { 0 }) { ch ->
                 GuideRow(
-                    ch, guide, start, end, now,
+                    ch, guide, start, end, now, catchup = remember(ch) { Catchup.supported(ch) },
                     onFocused = { pr -> focused.value = ch to pr },
                     onClick = { pr ->
                         when {
                             now in pr.start until pr.stop -> vm.playLive(ch, channels)
-                            pr.stop <= now -> vm.playCatchup(ch, pr)
+                            pr.stop <= now ->
+                                if (!Catchup.supported(ch) || Catchup.playable(ch, pr, now)) vm.playCatchup(ch, pr)
+                                else vm.say("This programme is older than the channel's ${ch.archiveDays}-day archive")
                             else -> recordAsk = ch to pr
                         }
                     },
@@ -446,7 +509,21 @@ private fun GuideInfo(focused: MutableState<Pair<CatalogItem, Programme>?>) {
     Column(Modifier.padding(horizontal = 24.dp).height(92.dp)) {
         focused.value?.let { (ch, pr) ->
             Text(pr.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
-            Text("${ch.title} · ${hm(pr.start)}–${hm(pr.stop)}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${ch.title} · ${hm(pr.start)}–${hm(pr.stop)}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+                val now = System.currentTimeMillis()
+                if (pr.stop <= now) {
+                    val replay = Catchup.playable(ch, pr, now)
+                    Text(
+                        when {
+                            replay -> "   ⟲ OK = watch from the start"
+                            Catchup.supported(ch) -> "   Older than this channel's catch-up archive"
+                            else -> "   No catch-up on this channel"
+                        },
+                        color = if (replay) GuideCatchupGreen else Color.White.copy(alpha = 0.4f), fontSize = 13.sp,
+                    )
+                }
+            }
             Text(pr.desc ?: "", color = Color.White.copy(alpha = 0.7f), maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
         }
     }
@@ -462,11 +539,16 @@ private fun GuideRow(
     now: Long,
     onFocused: (Programme) -> Unit,
     onClick: (Programme) -> Unit,
+    catchup: Boolean = false,
 ) {
     // `guide` is a key only: a new guide map means new programmes.
     val progs = remember(ch.key, guide, start, end) { Graph.epg.programmesBetween(ch.key, start, end) }
+    val archiveFrom = if (catchup) Catchup.windowStart(ch, now) else Long.MAX_VALUE
     Row(Modifier.height(54.dp).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(ch.title, Modifier.width(146.dp).padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.width(146.dp).padding(end = 8.dp)) {
+            Text(ch.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (catchup) CatchupBadge()
+        }
         Spacer(Modifier.width(4.dp))
         var cursor = start
         progs.forEach { pr ->
@@ -478,6 +560,8 @@ private fun GuideRow(
                 val w = MIN_WIDTH * ((e - from) / 60_000L).toInt().coerceAtLeast(2)
                 val isNow = now in pr.start until pr.stop
                 val past = pr.stop <= now
+                // Past programmes still in the provider's archive can be played (OK → catch-up).
+                val replay = past && pr.start >= archiveFrom
                 Focusable(
                     onClick = { onClick(pr) },
                     modifier = Modifier.width(w).fillMaxHeight().padding(end = 2.dp),
@@ -488,13 +572,22 @@ private fun GuideRow(
                             when {
                                 f -> Color.White
                                 isNow -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                replay -> GuideCatchupGreen.copy(alpha = 0.12f)
                                 past -> Color.White.copy(alpha = 0.04f)
                                 else -> Color.White.copy(alpha = 0.09f)
                             },
                         ).padding(horizontal = 8.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        Text(pr.title, color = if (f) Color.Black else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                        Text(
+                            if (replay) "⟲ ${pr.title}" else pr.title,
+                            color = when {
+                                f -> Color.Black
+                                past && !replay -> Color.White.copy(alpha = 0.45f)
+                                else -> Color.White
+                            },
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
+                        )
                     }
                 }
                 cursor = e

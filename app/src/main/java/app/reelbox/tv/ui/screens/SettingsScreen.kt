@@ -146,7 +146,7 @@ fun SettingsTab(vm: AppViewModel) {
         // ---------------- Metadata ----------------
         SmoothPlaybackSettings()
         VpnSettings()
-        // [live-extras-settings]
+        LiveExtrasSettings()
         // [trakt-settings]
         // [phone-remote-settings]
         Section("Ratings & artwork")

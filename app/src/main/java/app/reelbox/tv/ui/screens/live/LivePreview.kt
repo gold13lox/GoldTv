@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,10 +43,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
+import app.reelbox.tv.data.Catchup
 import app.reelbox.tv.data.Programme
 import app.reelbox.tv.net.VpnGate
 import app.reelbox.tv.player.PlayerFactory
@@ -60,6 +63,8 @@ private enum class PreviewStatus { IDLE, LOADING, PLAYING, ERROR, BLOCKED }
 private class PreviewTarget(val key: String, val urls: List<String>) {
     var index = 0
     var reconnects = 0
+    /** Dead-channel detection: outcome already reported for this preview. */
+    var reported = false
 }
 
 /**
@@ -104,6 +109,8 @@ internal fun LivePreviewPane(
         target[0] = t
         ctrl.previewKey = ch.key
         exo.volume = 0f
+        // Playback wins over a manual "Check this group" (one provider connection at a time).
+        Graph.health.stopCheck("Stopped: playback started.")
         if (t.urls.any { VpnGate.isNetworkUrl(it) } && !VpnGate.canPlay()) {
             // Same rule as full screen: "Only play when VPN is on".
             exo.stop()
@@ -141,6 +148,11 @@ internal fun LivePreviewPane(
                     startUrl(t)
                 } else {
                     status = PreviewStatus.ERROR
+                    // Every source failed: one strike for this channel (Live TV hides channels that keep failing).
+                    if (t != null && !t.reported) {
+                        t.reported = true
+                        Graph.health.recordFailure(t.key, (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode ?: 0)
+                    }
                 }
             }
         }
@@ -180,7 +192,7 @@ internal fun LivePreviewPane(
     // Follow the focused channel: dwell → wait for scrolling to settle → play muted → unmute when ready.
     val scrolling = rememberUpdatedState(isListScrolling)
     val focused = ctrl.focused
-    LaunchedEffect(focused?.key) {
+    LaunchedEffect(focused?.key, ctrl.previewNonce) {
         val ch = focused ?: return@LaunchedEffect
         val alreadyOn = ch.key == ctrl.previewKey && status != PreviewStatus.ERROR && exo.playbackState != Player.STATE_IDLE
         if (!alreadyOn) {
@@ -195,6 +207,17 @@ internal fun LivePreviewPane(
         snapshotFlow { status }.first { it == PreviewStatus.PLAYING }
         delay(UNMUTE_AFTER_MS)
         exo.volume = 1f
+    }
+
+    // Played 10 s in the preview: the channel works, clear any offline mark.
+    LaunchedEffect(status) {
+        if (status != PreviewStatus.PLAYING) return@LaunchedEffect
+        val t = target[0] ?: return@LaunchedEffect
+        delay(10_000)
+        if (target[0] === t && !t.reported && exo.isPlaying) {
+            t.reported = true
+            Graph.health.recordSuccess(t.key)
+        }
     }
 
     Column(modifier) {
@@ -239,6 +262,7 @@ internal fun LivePreviewPane(
 @Composable
 private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<String, List<Programme>>, numbers: Map<String, Int>) {
     val now = clock.value
+    val dead by Graph.health.dead.collectAsState()
     // `guide` is a key only: a new guide map means new programmes.
     val (cur, next) = remember(ch?.key, guide, now) {
         if (ch == null) Pair<Programme?, Programme?>(null, null) else Graph.epg.nowAndNext(ch.key, now)
@@ -258,7 +282,11 @@ private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<St
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     QualityBadge(ch.bestQuality)
-                    if (ch.archiveDays > 0) Text("Catch-up ${ch.archiveDays}d", fontSize = 11.sp, color = Color(0xFF6AE08A))
+                    if (Catchup.supported(ch)) {
+                        CatchupBadge()
+                        Text("${ch.archiveDays}d", fontSize = 11.sp, color = Color(0xFF6AE08A))
+                    }
+                    if (ch.key in dead) OfflineTag()
                     if (ch.variants.size > 1) Text("${ch.variants.size} sources", fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f))
                 }
             }

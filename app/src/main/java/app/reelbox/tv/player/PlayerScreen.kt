@@ -49,9 +49,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.ui.PlayerView
 import app.reelbox.tv.Graph
 import app.reelbox.tv.MainActivity
+import app.reelbox.tv.data.CatalogItem
+import app.reelbox.tv.data.Catchup
 import app.reelbox.tv.data.SkipMarks
 import app.reelbox.tv.data.TrackPref
 import app.reelbox.tv.data.WatchEntry
@@ -110,6 +113,16 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     val wasReady = remember { booleanArrayOf(false) }
     val playerViewRef = remember { arrayOfNulls<PlayerView>(1) }
     val panelFocus = remember { FocusRequester() }
+    // ---- catch-up quick menu (Rewind / hold Left on a live channel with an archive) ----
+    var catchupOpen by remember { mutableStateOf(false) }
+    val catchupFocus = remember { FocusRequester() }
+    /** Left held: [0] = long press already fired for this hold. */
+    val leftHeld = remember { booleanArrayOf(false) }
+    // ---- dead-channel detection: [0] = success recorded, [1] = failure recorded (once per opening) ----
+    val healthFlags = remember { booleanArrayOf(false, false) }
+    val healthPlayedMs = remember { longArrayOf(0L) }
+    /** HTTP status of the last playback error (0 = none / not HTTP). */
+    val lastHttpCode = remember { intArrayOf(0) }
 
     // ---- smooth playback / self-heal state ----
     var reconnects by remember { mutableIntStateOf(0) }
@@ -235,6 +248,12 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         healJob[0]?.cancel()
         healing = false
         player.stop()
+        // Every retry and source failed before the channel ever played properly: remember it (Live TV dims/hides
+        // channels that keep failing). Once per opening, so pressing OK to retry doesn't count twice.
+        if (req.isLive && !healthFlags[0] && !healthFlags[1]) {
+            healthFlags[1] = true
+            Graph.health.recordFailure(req.itemKey, lastHttpCode[0])
+        }
         errorText = (if (req.isLive) "This channel isn't responding right now." else "Can't play this right now.") +
             (detail?.let { " ($it)" } ?: "") + "\nOK = try again   ·   Back = leave"
     }
@@ -305,6 +324,16 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         showBanner("${ch.number?.let { "$it  " } ?: ""}${ch.title}" + (now?.let { "  ·  ${it.title}" } ?: ""))
     }
 
+    /** The live channel on screen, if its provider keeps an archive we can play from. */
+    fun catchupChannel(): CatalogItem? =
+        if (req.isLive) Graph.catalog.catalog.value.byKey[req.itemKey]?.takeIf { Catchup.supported(it) } else null
+
+    fun openCatchup() {
+        playerViewRef[0]?.hideController()
+        panelOpen = false
+        catchupOpen = true
+    }
+
     fun skipIntroWindow(): Boolean {
         val m = marks() ?: return false
         val end = m.introEndMs ?: return false
@@ -321,6 +350,10 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     // ---- (re)load whenever the request changes: first open, next episode, channel zap ----
     LaunchedEffect(req) {
         rebuffers.clear()
+        healthFlags[0] = false
+        healthFlags[1] = false
+        healthPlayedMs[0] = 0L
+        lastHttpCode[0] = 0
         altFormatTried = false
         wrappedSources = false
         healing = false
@@ -336,6 +369,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                lastHttpCode[0] = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode ?: 0
                 if (vpnBlocked) return
                 // HLS fell behind the live window: jump back to the live edge, no fuss.
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && watchdog.noteBehindLiveWindow(now())) {
@@ -390,6 +424,8 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         }
         player.addListener(listener)
         activity.keepScreenOn(true)
+        // A manual "Check this group" must never compete with real playback for the provider's connections.
+        Graph.health.stopCheck("Stopped: playback started.")
         onDispose {
             healJob[0]?.cancel()
             saveProgress()
@@ -457,6 +493,14 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             position = player.currentPosition
             duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             if (++tick % 20 == 0) saveProgress()
+            // Played for 10 s: the channel works, clear any offline mark.
+            if (req.isLive && !healthFlags[0] && player.isPlaying) {
+                healthPlayedMs[0] += 500
+                if (healthPlayedMs[0] >= 10_000) {
+                    healthFlags[0] = true
+                    Graph.health.recordSuccess(req.itemKey)
+                }
+            }
             if (banner != null && System.currentTimeMillis() - bannerAt > 4_500) banner = null
 
             if (settings.frameRateMatching) {
@@ -497,6 +541,18 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                 }
                 return@handler false
             }
+            if (catchupOpen) {
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT && leftHeld[0]) {
+                    // Rest of the hold that opened the menu.
+                    if (!down) leftHeld[0] = false
+                    return@handler true
+                }
+                if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_MEDIA_REWIND) {
+                    if (down) catchupOpen = false
+                    return@handler true
+                }
+                return@handler false
+            }
             val ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
             if (errorText != null && code == KeyEvent.KEYCODE_BACK) { if (down) vm.pop(); return@handler true }
             if (errorText != null && ok && !vpnBlocked) { if (down) retryNow(); return@handler true }
@@ -514,6 +570,24 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                 KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_SETTINGS -> {
                     if (down) { pv?.hideController(); panelOpen = true }
                     true
+                }
+                // Catch-up channels: Rewind, or hold Left, opens "start from the beginning / earlier today".
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    if (catchupChannel() != null) { if (down && e.repeatCount == 0) openCatchup(); true } else false
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (controllerVisible || catchupChannel() == null) false
+                    else {
+                        if (down) {
+                            if (e.repeatCount == 0) leftHeld[0] = false
+                            else if (!leftHeld[0]) { leftHeld[0] = true; openCatchup() }
+                        } else if (!leftHeld[0]) {
+                            pv?.showController() // short press: what Left did before (show the controls)
+                        } else {
+                            leftHeld[0] = false
+                        }
+                        true
+                    }
                 }
                 KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                     if (down && req.isLive) zap(if (code == KeyEvent.KEYCODE_CHANNEL_UP) -1 else 1)
@@ -535,14 +609,14 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         onDispose { activity.keyInterceptor = null }
     }
 
-    // While the options panel is open the PlayerView must not keep the focus.
-    LaunchedEffect(panelOpen) {
+    // While the options panel (or the catch-up menu) is open the PlayerView must not keep the focus.
+    LaunchedEffect(panelOpen, catchupOpen) {
         val pv = playerViewRef[0]
-        if (panelOpen) {
+        if (panelOpen || catchupOpen) {
             pv?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             pv?.isFocusable = false
             delay(50)
-            runCatching { panelFocus.requestFocus() }
+            runCatching { (if (catchupOpen) catchupFocus else panelFocus).requestFocus() }
         } else {
             pv?.isFocusable = true
             pv?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -580,7 +654,10 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                 req.subtitle?.let { Text(it, color = Color.White.copy(alpha = 0.75f)) }
                 val v = req.variants.getOrNull(variantIndex)
                 Text(
-                    listOfNotNull(v?.quality?.label?.takeIf { it.isNotEmpty() }, if (req.variants.size > 1) "source ${variantIndex + 1}/${req.variants.size}" else null, "☰ / ▲ options")
+                    listOfNotNull(
+                        v?.quality?.label?.takeIf { it.isNotEmpty() }, if (req.variants.size > 1) "source ${variantIndex + 1}/${req.variants.size}" else null,
+                        "☰ / ▲ options", if (catchupChannel() != null) "⏪ / hold ◀ catch-up" else null,
+                    )
                         .joinToString("  ·  "),
                     color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp,
                 )
@@ -681,7 +758,21 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                     reconnect()
                     showBanner("Reconnecting…")
                 },
+                onCatchupList = { openCatchup() },
             )
+        }
+
+        if (catchupOpen) {
+            val ch = catchupChannel()
+            if (ch == null) {
+                LaunchedEffect(Unit) { catchupOpen = false }
+            } else {
+                CatchupPanel(
+                    ch = ch, focus = catchupFocus,
+                    onPlay = { prog -> catchupOpen = false; vm.playCatchup(ch, prog) },
+                    onClose = { catchupOpen = false },
+                )
+            }
         }
     }
 }
@@ -712,6 +803,7 @@ private fun OptionsPanel(
     onTrackPref: (TrackPref) -> Unit,
     onToggleStats: () -> Unit,
     onReconnect: () -> Unit,
+    onCatchupList: () -> Unit,
 ) {
     @Suppress("UNUSED_VARIABLE") val v = tracksVersion // recompose when tracks change
     val tracks = player.currentTracks
@@ -776,6 +868,10 @@ private fun OptionsPanel(
                 if (ch != null && now != null && ch.archiveDays > 0) {
                     Header("Catch-up")
                     Option("⟲  Start \"${now.title}\" over", false, Modifier) { onClose(); vm.playCatchup(ch, now) }
+                }
+                if (ch != null && Catchup.supported(ch)) {
+                    if (now == null) Header("Catch-up")
+                    Option("⏪  Earlier today…", false, Modifier) { onCatchupList() }
                 }
                 if (ch != null) {
                     Header("Multi-view")

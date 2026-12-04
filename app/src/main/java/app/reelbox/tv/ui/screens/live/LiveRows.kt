@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
+import app.reelbox.tv.data.Catchup
 import app.reelbox.tv.data.Programme
 import app.reelbox.tv.ui.components.Focusable
 import coil.compose.AsyncImage
@@ -44,6 +46,25 @@ internal val CHANNEL_ROW_HEIGHT = 64.dp
 private val Dim = Color.White.copy(alpha = 0.5f)
 private val Faint = Color.White.copy(alpha = 0.35f)
 private val CatchupGreen = Color(0xFF6AE08A)
+private val OfflineRed = Color(0xFFFF8A80)
+
+/** Small "⟲ Catch-up" pill for channels whose archive can be played. */
+@Composable
+internal fun CatchupBadge(modifier: Modifier = Modifier) {
+    Text(
+        "⟲ Catch-up", modifier.background(CatchupGreen.copy(alpha = 0.16f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
+        color = CatchupGreen, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+    )
+}
+
+/** Small "offline" tag for channels that keep failing to play. */
+@Composable
+internal fun OfflineTag(modifier: Modifier = Modifier) {
+    Text(
+        "offline", modifier.background(OfflineRed.copy(alpha = 0.16f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
+        color = OfflineRed, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+    )
+}
 
 /** Channel logo decoded at a small fixed size (Coil size hint) so big provider PNGs don't eat RAM. */
 @Composable
@@ -92,8 +113,10 @@ internal fun ChannelRow(
     onFocused: (CatalogItem) -> Unit,
     onClick: (CatalogItem) -> Unit,
     onLongClick: (CatalogItem) -> Unit,
+    offline: Boolean = false,
 ) {
     val requester = rememberRegisteredRequester(registry, ch.key)
+    val catchup = remember(ch) { Catchup.supported(ch) }
     // Binary search in the EPG; re-evaluated each minute tick but only recomposes when now/next flips.
     // `guide` is the key: a new guide map means new programmes.
     val slot by remember(ch.key, guide, clock) {
@@ -117,6 +140,7 @@ internal fun ChannelRow(
                         else -> Color.White.copy(alpha = 0.04f)
                     },
                 )
+                .alpha(if (!offline) 1f else if (focused) 0.8f else 0.45f)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -134,7 +158,8 @@ internal fun ChannelRow(
                         ch.title, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    if (ch.archiveDays > 0) Text(" ⟲", color = CatchupGreen, fontSize = 11.sp)
+                    if (offline) OfflineTag(Modifier.padding(start = 4.dp))
+                    if (catchup) CatchupBadge(Modifier.padding(start = 4.dp))
                     if (fav) Text(" ♥", color = accent, fontSize = 11.sp)
                 }
                 val (cur, next) = slot
@@ -166,11 +191,13 @@ internal fun GroupRow(
     registry: FocusRegistry,
     onFocused: (String) -> Unit,
     onClick: (String) -> Unit,
+    onLongClick: ((String) -> Unit)? = null,
 ) {
     val requester = rememberRegisteredRequester(registry, group)
     Focusable(
         onClick = { onClick(group) },
         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp).focusRequester(requester),
+        onLongClick = onLongClick?.let { f -> { f(group) } },
         onFocused = { onFocused(group) },
         shape = RoundedCornerShape(6.dp),
         focusScale = 1f,
@@ -195,6 +222,35 @@ internal fun GroupRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text("$count", fontSize = 11.sp, color = if (focused) Color.Black.copy(alpha = 0.6f) else Dim, maxLines = 1)
+        }
+    }
+}
+
+/**
+ * Last row of the channel list: "Show hidden channels (N)" / "Hide offline channels (N)".
+ * Registered under [HIDDEN_TOGGLE_KEY] so focus can enter the list on it when every channel is hidden.
+ */
+@Composable
+internal fun HiddenToggleRow(count: Int, showing: Boolean, registry: FocusRegistry, onClick: () -> Unit) {
+    val requester = rememberRegisteredRequester(registry, HIDDEN_TOGGLE_KEY)
+    Focusable(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().height(44.dp).focusRequester(requester),
+        shape = RoundedCornerShape(6.dp),
+        focusScale = 1f,
+    ) { focused ->
+        Row(
+            Modifier.fillMaxSize()
+                .background(if (focused) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (showing) "✓  Showing offline channels ($count) · hide them" else "Show hidden channels ($count)",
+                Modifier.weight(1f), fontSize = 13.sp, color = if (focused) Color.White else Dim, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            OfflineTag()
         }
     }
 }

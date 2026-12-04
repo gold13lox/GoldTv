@@ -7,6 +7,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -16,6 +17,7 @@ import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.type
 import androidx.media3.common.Player
+import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.data.GenreClassifier
 import app.reelbox.tv.ui.AppViewModel
@@ -34,6 +36,8 @@ internal const val LOGO_PX_H = 64
 
 internal const val GROUP_FAVORITES = "Favorites"
 internal const val GROUP_ALL = "All"
+/** List key of the "Show hidden channels" row (can't clash with channel keys). */
+internal const val HIDDEN_TOGGLE_KEY = "\u0000hidden-toggle"
 private const val PROVIDER_PREFIX = "› "
 
 /**
@@ -135,6 +139,10 @@ internal fun filterGroup(channels: List<CatalogItem>, favs: Set<String>, g: Stri
     else -> channels.filter { it.genres.firstOrNull() == g }
 }
 
+/** Offline channels are left out of every group except Favorites. */
+internal fun applyHidden(list: List<CatalogItem>, g: String, hidden: Set<String>): List<CatalogItem> =
+    if (hidden.isEmpty() || g == GROUP_FAVORITES) list else list.filter { it.key !in hidden }
+
 /** Provider numbers when the playlist has them, otherwise 1..n in playlist order (like TiviMate). */
 internal fun channelNumbers(channels: List<CatalogItem>): Map<String, Int> {
     val numbered = channels.any { it.number != null }
@@ -187,6 +195,12 @@ internal class LiveController(private val vm: AppViewModel) {
     var typed by mutableStateOf("")
         private set
     var actionsFor by mutableStateOf<CatalogItem?>(null)
+    /** Group whose "Check this group" dialog is open (hold OK / Menu on a group). */
+    var groupActionsFor by mutableStateOf<String?>(null)
+    /** "Show hidden channels" row switched on: offline channels are listed (dimmed) instead of hidden. */
+    var showHidden by mutableStateOf(false)
+    /** Bumped to make the preview pick up its channel again (after a group check stopped it). */
+    var previewNonce by mutableIntStateOf(0)
     /** Channel under the list focus; the preview follows it (debounced). */
     var focused by mutableStateOf<CatalogItem?>(null)
     /** Channel the preview player is on. */
@@ -207,9 +221,15 @@ internal class LiveController(private val vm: AppViewModel) {
     var favs: Set<String> = emptySet()
     var shown: List<CatalogItem> = emptyList()
     var byNumber: Map<Int, CatalogItem> = emptyMap()
+    /** Settings → "Hide channels that don't work". */
+    var hideDead: Boolean = false
 
     private var armedKey = -1
     private var armedWhileTyping = false
+    private var armedPane = Pane.NONE
+
+    /** Channels hidden from lists right now (offline, setting on, "show hidden" off). */
+    fun hiddenNow(): Set<String> = if (hideDead && !showHidden) Graph.health.dead.value else emptySet()
 
     fun selectGroup(g: String, enterList: Boolean) {
         if (g != group) {
@@ -217,7 +237,7 @@ internal class LiveController(private val vm: AppViewModel) {
             LiveMemory.group = g
         }
         if (enterList) {
-            val list = filterGroup(channels, favs, g)
+            val list = applyHidden(filterGroup(channels, favs, g), g, hiddenNow())
             pendingFocus = (list.firstOrNull { it.key == LiveMemory.focusKey } ?: list.firstOrNull())?.key
         }
     }
@@ -259,6 +279,10 @@ internal class LiveController(private val vm: AppViewModel) {
         val ch = byNumber[n]
         if (ch == null) { vm.say("No channel $n"); return }
         if (andPlay) { play(ch); return }
+        if (ch.key in hiddenNow()) {
+            showHidden = true
+            vm.say("Channel $n is marked offline – showing hidden channels")
+        }
         if (shown.none { it.key == ch.key }) selectGroup(GROUP_ALL, enterList = false)
         focused = ch
         LiveMemory.focusKey = ch.key
@@ -301,14 +325,16 @@ internal class LiveController(private val vm: AppViewModel) {
             val wants = (isOk(code) && typing) ||
                 (code == AndroidKeyEvent.KEYCODE_DEL && typing) ||
                 (code == AndroidKeyEvent.KEYCODE_BACK && (typing || pane != Pane.NONE)) ||
-                (code == AndroidKeyEvent.KEYCODE_MENU && pane == Pane.CHANNELS && focused != null)
-            if (wants) { armedKey = code; armedWhileTyping = typing; return true }
+                (code == AndroidKeyEvent.KEYCODE_MENU && pane == Pane.CHANNELS && focused != null) ||
+                (code == AndroidKeyEvent.KEYCODE_MENU && pane == Pane.GROUPS && focusedGroup != null)
+            if (wants) { armedKey = code; armedWhileTyping = typing; armedPane = pane; return true }
             return false
         }
         if (up && armedKey == code) {
             armedKey = -1
             when {
                 isOk(code) -> commitNumber(andPlay = true)
+                code == AndroidKeyEvent.KEYCODE_MENU && armedPane == Pane.GROUPS -> focusedGroup?.let { groupActionsFor = it }
                 code == AndroidKeyEvent.KEYCODE_MENU -> focused?.let { actionsFor = it }
                 armedWhileTyping -> typed = typed.dropLast(1)
                 code == AndroidKeyEvent.KEYCODE_BACK -> moveLeft()
