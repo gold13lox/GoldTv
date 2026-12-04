@@ -83,24 +83,24 @@ internal fun LivePreviewPane(
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
+    val settings = remember { Graph.store.state.value.settings }
     val exo = remember {
-        // Preview wants a small buffer and no display-mode switching. If PlayerFactory honours these
-        // settings it uses them; otherwise they are simply ignored.
-        val s = Graph.store.state.value.settings
-        PlayerFactory.build(ctx, s.copy(bufferPreset = "low", frameRateMatching = false)).apply { volume = 0f }
+        // Multi-view tile profile: small buffers and byte cap, no display-mode switching. Right for a
+        // 270dp preview on a 1 GB stick, and it starts fast.
+        PlayerFactory.build(ctx, settings, PlayerFactory.Mode.TILE, null).apply { volume = 0f }
     }
     var status by remember { mutableStateOf(PreviewStatus.IDLE) }
     val target = remember { arrayOfNulls<PreviewTarget>(1) }
 
     fun startUrl(t: PreviewTarget) {
-        exo.setMediaItem(PlayerFactory.mediaItem(t.urls[t.index]))
+        exo.setMediaItem(PlayerFactory.mediaItem(t.urls[t.index], live = true, preset = "low"))
         exo.prepare()
         exo.playWhenReady = true
         status = PreviewStatus.LOADING
     }
 
     fun start(ch: CatalogItem) {
-        val t = PreviewTarget(ch.key, vm.ordered(ch.variants).map { it.url })
+        val t = PreviewTarget(ch.key, vm.ordered(ch.variants).map { PlayerFactory.liveUrlFor(it.url, settings.liveFormat) })
         target[0] = t
         ctrl.previewKey = ch.key
         exo.volume = 0f
