@@ -5,6 +5,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// Every GitHub build gets a higher version number. Fire TV only refreshes an app's home-screen
+// banner/icon when the version number goes up, and it also shows which build is installed.
+val buildNumber: Int = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.plus(100) ?: 1
+
 android {
     namespace = "app.reelbox.tv"
     compileSdk = 35
@@ -13,8 +17,8 @@ android {
         applicationId = "app.goldtv.tv"
         minSdk = 22          // Fire TV Stick (Fire OS 5) and newer
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = buildNumber
+        versionName = "0.1.$buildNumber"
     }
 
     // One fixed key for every build (Android Studio and GitHub), so a new APK installs
