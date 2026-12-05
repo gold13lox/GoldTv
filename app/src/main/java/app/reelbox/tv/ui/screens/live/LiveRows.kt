@@ -206,15 +206,26 @@ internal fun ChannelRow(
     }
 }
 
+/**
+ * One row of the groups list. Rows that open ([expandable]: a country, or "Sports") carry a ▸ that
+ * turns into ▾ while they are open; what they contain sits underneath, indented by [level] with a
+ * thin guide line, so it is always clear what belongs to what. The selected group (the one whose
+ * channels are listed) has the accent bar and a brighter body.
+ */
 @Composable
 internal fun GroupRow(
     group: String,
+    label: String,
     count: Int,
     selected: Boolean,
     registry: FocusRegistry,
     onFocused: (String) -> Unit,
     onClick: (String) -> Unit,
     onLongClick: ((String) -> Unit)? = null,
+    /** 0 = top level, 1 = section inside a country, 2 = sport inside Sports. */
+    level: Int = 0,
+    expandable: Boolean = false,
+    expanded: Boolean = false,
 ) {
     val requester = rememberRegisteredRequester(registry, group)
     Focusable(
@@ -226,32 +237,81 @@ internal fun GroupRow(
         focusScale = 1f,
     ) { focused ->
         val accent = MaterialTheme.colorScheme.primary
+        val indent = GROUP_INDENT * level
         Row(
             Modifier.fillMaxWidth()
                 .background(
                     when {
                         focused -> GoldTokens.focusFill(accent)
-                        selected -> Color.White.copy(alpha = 0.06f)
+                        selected -> Color.White.copy(alpha = 0.08f)
+                        expanded -> Color.White.copy(alpha = 0.04f)
                         else -> Color.Transparent
                     },
                 )
-                // Selected group: accent bar on the left edge.
-                .drawBehind { if (selected) drawRect(accent, size = Size(3.dp.toPx(), size.height)) }
-                .padding(start = 8.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                .drawBehind {
+                    // Selected group: accent bar on the left edge.
+                    if (selected) drawRect(accent, size = Size(3.dp.toPx(), size.height))
+                    // Nested rows: a hairline down the left of the indent, tying them to the row that opened them.
+                    if (level > 0) {
+                        val x = (8.dp + GROUP_INDENT * (level - 1) + 5.dp).toPx()
+                        drawRect(GoldTokens.LineStrong, topLeft = Offset(x, 0f), size = Size(1.dp.toPx(), size.height))
+                    }
+                }
+                .padding(start = 8.dp + indent, end = 6.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            // Fixed-width arrow slot, so labels line up whether or not a row opens.
             Text(
-                groupLabel(group), Modifier.weight(1f).marqueeWhen(focused), fontSize = 13.sp,
-                color = if (focused || selected) GoldTokens.TextHi else Dim,
-                fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+                if (!expandable) "" else if (expanded) "▾" else "▸",
+                Modifier.width(14.dp), fontSize = 12.sp, maxLines = 1,
+                color = if (expanded || focused) accent else Dim,
+            )
+            Text(
+                label, Modifier.weight(1f).marqueeWhen(focused), fontSize = 13.sp,
+                color = if (focused || selected || expanded) GoldTokens.TextHi else Dim,
+                fontWeight = if (selected || focused || expanded) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1, overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.width(4.dp))
             Text(
                 "$count", fontSize = 11.sp, style = TabularNumbers,
                 color = if (selected) accent else Faint, maxLines = 1,
             )
         }
+    }
+}
+
+/** How far each level of the groups list is pushed in. */
+private val GROUP_INDENT = 14.dp
+
+/** Plain action row in the groups pane ("☰ Options"): looks like a group, but isn't one. */
+@Composable
+internal fun GroupActionRow(
+    label: String,
+    key: String,
+    registry: FocusRegistry,
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val requester = rememberRegisteredRequester(registry, key)
+    Focusable(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth().focusRequester(requester),
+        onFocused = onFocused,
+        shape = GoldTokens.ShapeS,
+        focusScale = 1f,
+    ) { focused ->
+        Text(
+            label,
+            Modifier.fillMaxWidth()
+                .background(if (focused) GoldTokens.focusFill(MaterialTheme.colorScheme.primary) else Color.White.copy(alpha = 0.05f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            fontSize = 12.sp,
+            color = if (focused) GoldTokens.TextHi else Dim,
+            fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

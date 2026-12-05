@@ -56,12 +56,14 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
 import app.reelbox.tv.Graph
 import app.reelbox.tv.MainActivity
 import app.reelbox.tv.data.CatalogItem
 import app.reelbox.tv.data.Catchup
+import app.reelbox.tv.data.Recents
 import app.reelbox.tv.data.SkipMarks
 import app.reelbox.tv.data.TrackPref
 import app.reelbox.tv.data.WatchEntry
@@ -74,6 +76,7 @@ import app.reelbox.tv.ui.Screen
 import app.reelbox.tv.ui.Tab
 import app.reelbox.tv.ui.TabularNumbers
 import app.reelbox.tv.ui.components.Focusable
+import app.reelbox.tv.ui.components.ReminderHost
 import app.reelbox.tv.ui.components.VSpace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -137,6 +140,22 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     // ---- Back to Live TV without a reconnect (see LiveHandoff): [0] = the player now belongs to the hand-off ----
     val handedOff = remember { booleanArrayOf(false) }
     val listenerRef = remember { arrayOfNulls<Player.Listener>(1) }
+    // ---- live TV extras (TiviMate-style): channel list on OK, info banner, number jump, last channel ----
+    var channelListOpen by remember { mutableStateOf(false) }
+    val channelListFocus = remember { FocusRequester() }
+    /** When the channel info banner was asked for (0 = hidden). */
+    var infoAt by remember { mutableLongStateOf(0L) }
+    /** OK opened the channel list on key-down: its key-up must not press the row that just got the focus. */
+    val okSwallow = remember { booleanArrayOf(false) }
+    /** Channel number being typed on the remote's digits. */
+    var typedNumber by remember { mutableStateOf("") }
+    /** [0] = live channel on screen, [1] = the one before it (last-channel button). */
+    val liveHistory = remember { arrayOfNulls<String>(2) }
+    // ---- sleep timer (see SleepTimer.kt): playback stopped, OK starts it again ----
+    var sleeping by remember { mutableStateOf(false) }
+    val sleepWarned = remember { booleanArrayOf(false) }
+    /** Picture shape: "fit" | "stretch" | "zoom" (Settings → kept for next time). */
+    var resizeMode by remember { mutableStateOf(settings.videoResize) }
 
     // ---- smooth playback / self-heal state ----
     var reconnects by remember { mutableIntStateOf(0) }
@@ -213,7 +232,7 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
 
     /** Fresh connection to the same source: live jumps back to the live edge, VOD keeps its position. */
     fun reconnect() {
-        if (vpnBlocked) return
+        if (vpnBlocked || sleeping) return
         if (loadedUrl.isEmpty()) { load(variantIndex, req.startMs); return }
         healJob[0]?.cancel()
         errorText = null
@@ -334,8 +353,78 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         val nk = list[((if (i < 0) 0 else i + dir) + list.size) % list.size]
         val ch = Graph.catalog.catalog.value.byKey[nk] ?: return
         req = PlayRequest(ch.key, ch.title, null, vm.ordered(ch.variants), isLive = true, zapList = list)
-        val (now, _) = Graph.epg.nowAndNext(ch.key)
-        showBanner("${ch.number?.let { "$it  " } ?: ""}${ch.title}" + (now?.let { "  ·  ${it.title}" } ?: ""))
+        banner = null
+        infoAt = System.currentTimeMillis()
+    }
+
+    /** Live: switch to [ch] without leaving the player; [zapKeys] becomes the Up/Down list (empty = keep it). */
+    fun switchTo(ch: CatalogItem, zapKeys: List<String>) {
+        if (!live || !req.isLive) { vm.openFromRemote(ch.key); return }
+        if (ch.key == req.itemKey) { infoAt = System.currentTimeMillis(); return }
+        req = PlayRequest(ch.key, ch.title, null, vm.ordered(ch.variants), isLive = true, zapList = zapKeys.ifEmpty { req.zapList })
+        banner = null
+        infoAt = System.currentTimeMillis()
+    }
+
+    /** Last-channel button (⏩, LAST_CHANNEL, or 0 on its own): back to the channel watched before this one. */
+    fun lastChannel() {
+        val k = liveHistory[1]?.takeIf { it != req.itemKey } ?: Recents.previous(req.itemKey)
+        val ch = k?.let { Graph.catalog.catalog.value.byKey[it] }?.takeIf { Graph.library.allowed(it, vm.profile) }
+        if (ch == null) showBanner("No previous channel yet") else switchTo(ch, emptyList())
+    }
+
+    /** Channel [n] as numbered in the list being zapped (the provider's numbers when it has them). */
+    fun channelByNumber(n: Int): CatalogItem? {
+        val byKey = Graph.catalog.catalog.value.byKey
+        val zapItems = req.zapList.mapNotNull { byKey[it] }
+        val numbered = zapItems.any { it.number != null }
+        val inZap = if (numbered) zapItems.firstOrNull { it.number == n } else zapItems.getOrNull(n - 1)
+        return inZap ?: Graph.library.live(vm.profile).firstOrNull { it.number == n }
+    }
+
+    fun commitNumber() {
+        val n = typedNumber.toIntOrNull()
+        typedNumber = ""
+        if (n == null) return
+        val ch = channelByNumber(n)
+        if (ch == null) showBanner("No channel $n") else switchTo(ch, emptyList())
+    }
+
+    /** Lists for the channel panel: the list being zapped (or all channels), Favorites, Recent. */
+    fun channelTabs(): List<ChannelTab> {
+        val lib = Graph.library
+        val p = vm.profile
+        val byKey = Graph.catalog.catalog.value.byKey
+        fun items(keys: Collection<String>) = keys.mapNotNull { k -> byKey[k]?.takeIf { it.kind == app.reelbox.tv.data.Kind.LIVE && lib.allowed(it, p) } }
+        val zapItems = items(req.zapList)
+        val favKeys = p?.let { store.data(it.id).favorites }.orEmpty()
+        return listOfNotNull(
+            if (zapItems.isNotEmpty()) ChannelTab("Channels", zapItems) else ChannelTab("All channels", lib.live(p)),
+            ChannelTab("♥ Favorites", items(favKeys)),
+            ChannelTab("↺ Recent", items(Recents.list())),
+        )
+    }
+
+    /** Sleep timer ran out: stop, let the TV sleep. OK wakes it up again. */
+    fun fallAsleep() {
+        sleeping = true
+        sleepWarned[0] = false
+        SleepTimer.set(0)
+        saveProgress()
+        healJob[0]?.cancel()
+        healing = false
+        player.playWhenReady = false
+        if (req.isLive) player.stop()
+        channelListOpen = false
+        panelOpen = false
+        activity.keepScreenOn(false)
+    }
+
+    fun wakeUp() {
+        sleeping = false
+        activity.keepScreenOn(true)
+        watchdog.forgive(now())
+        if (req.isLive) reconnect() else player.play()
     }
 
     /** The live channel on screen, if its provider keeps an archive we can play from. */
@@ -401,8 +490,12 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
         watchdog.forgive(now())
         load(0, req.startMs)
         if (req.isLive) {
-            val (now, next) = Graph.epg.nowAndNext(req.itemKey)
-            if (banner == null) showBanner(req.title + (now?.let { "  ·  ${it.title}" } ?: "") + (next?.let { "   Next: ${it.title}" } ?: ""))
+            // Channel banner (number, now / next, progress) for a few seconds after every change.
+            infoAt = System.currentTimeMillis()
+            if (liveHistory[0] != req.itemKey) {
+                liveHistory[1] = liveHistory[0]
+                liveHistory[0] = req.itemKey
+            }
         }
     }
 
@@ -550,9 +643,21 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                 if (healthPlayedMs[0] >= 10_000) {
                     healthFlags[0] = true
                     Graph.health.recordSuccess(req.itemKey)
+                    // Really watched (not just zapped past): the "Recent" list and the last-channel button.
+                    if (!req.isCatchup) Recents.add(req.itemKey)
                 }
             }
             if (banner != null && System.currentTimeMillis() - bannerAt > 4_500) banner = null
+            if (infoAt != 0L && System.currentTimeMillis() - infoAt > 5_000) infoAt = 0L
+            // Sleep timer: a warning a minute before, then stop.
+            if (SleepTimer.deadline != 0L && !sleeping) {
+                val left = SleepTimer.remainingMs()
+                if (left <= 0L) fallAsleep()
+                else if (left <= 60_000L && !sleepWarned[0]) {
+                    sleepWarned[0] = true
+                    showBanner("Sleep timer: playback stops in 1 minute (☰ to change)")
+                }
+            }
 
             if (settings.frameRateMatching) {
                 val fps = player.videoFormat?.frameRate ?: 0f
@@ -587,6 +692,24 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             val pv = playerViewRef[0]
             val code = e.keyCode
             val down = e.action == KeyEvent.ACTION_DOWN
+            val isOk = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+            // Rest of the OK press that opened the channel list.
+            if (okSwallow[0] && isOk) {
+                if (!down) okSwallow[0] = false
+                return@handler true
+            }
+            if (sleeping) {
+                // Asleep: OK wakes it up, Back leaves as usual; nothing else does anything.
+                if (isOk) { if (down && e.repeatCount == 0) wakeUp(); return@handler true }
+                if (code != KeyEvent.KEYCODE_BACK) return@handler true
+            }
+            if (channelListOpen) {
+                if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU) {
+                    if (down) channelListOpen = false
+                    return@handler true
+                }
+                return@handler false
+            }
             if (panelOpen) {
                 if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU) {
                     if (down) panelOpen = false
@@ -618,6 +741,38 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
             if (ok && !controllerVisible && skipIntroWindow()) {
                 if (down) { marks()?.introEndMs?.let { player.seekTo(it) }; showBanner("Intro skipped") }
                 return@handler true
+            }
+            if (live && req.isLive && errorText == null) {
+                // Digits: type a channel number (it switches after a short pause, OK switches at once).
+                val digit = when (code) {
+                    in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> code - KeyEvent.KEYCODE_0
+                    in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> code - KeyEvent.KEYCODE_NUMPAD_0
+                    else -> -1
+                }
+                if (digit >= 0) {
+                    if (down && e.repeatCount == 0) {
+                        if (typedNumber.isEmpty() && digit == 0) lastChannel()
+                        else if (typedNumber.length < 5) typedNumber += digit.toString()
+                    }
+                    return@handler true
+                }
+                if (typedNumber.isNotEmpty() && (ok || code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_DEL)) {
+                    if (down) { if (ok) commitNumber() else typedNumber = typedNumber.dropLast(1) }
+                    return@handler true
+                }
+                if (code == KeyEvent.KEYCODE_LAST_CHANNEL || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+                    if (down && e.repeatCount == 0) lastChannel()
+                    return@handler true
+                }
+                // OK with the controls hidden: the channel list over the picture (TiviMate).
+                if (ok && !controllerVisible && nextCountdown == null) {
+                    if (down && e.repeatCount == 0) {
+                        okSwallow[0] = true
+                        infoAt = 0L
+                        channelListOpen = true
+                    }
+                    return@handler true
+                }
             }
             when (code) {
                 KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_SETTINGS -> {
@@ -663,19 +818,37 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
     }
 
     // While the options panel (or the catch-up menu) is open the PlayerView must not keep the focus.
-    LaunchedEffect(panelOpen, catchupOpen) {
+    LaunchedEffect(panelOpen, catchupOpen, channelListOpen) {
         val pv = playerViewRef[0]
-        if (panelOpen || catchupOpen) {
+        if (panelOpen || catchupOpen || channelListOpen) {
+            pv?.hideController()
             pv?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             pv?.isFocusable = false
             delay(50)
-            runCatching { (if (catchupOpen) catchupFocus else panelFocus).requestFocus() }
+            runCatching { (if (catchupOpen) catchupFocus else if (channelListOpen) channelListFocus else panelFocus).requestFocus() }
         } else {
             pv?.isFocusable = true
             pv?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             pv?.requestFocus()
         }
     }
+
+    // Typed channel number: switch after a short pause.
+    LaunchedEffect(typedNumber) {
+        if (typedNumber.isEmpty()) return@LaunchedEffect
+        delay(1_800)
+        commitNumber()
+    }
+    // Picture shape (Fit / Stretch / Zoom), from the options panel.
+    LaunchedEffect(resizeMode) {
+        playerViewRef[0]?.resizeMode = when (resizeMode) {
+            "stretch" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            "zoom" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
+    // "Remind me" pop-ups set in the TV guide: Watch switches channel without leaving the player.
+    ReminderHost(vm, onWatch = { ch -> switchTo(ch, emptyList()) })
 
     val accentArgb = MaterialTheme.colorScheme.primary.toArgb()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -822,6 +995,52 @@ fun PlayerScreen(vm: AppViewModel, initial: PlayRequest) {
                     showBanner("Reconnecting…")
                 },
                 onCatchupList = { openCatchup() },
+                resizeMode = resizeMode,
+                onResize = {
+                    val next = when (resizeMode) { "fit" -> "stretch"; "stretch" -> "zoom"; else -> "fit" }
+                    resizeMode = next
+                    store.updateSettings { it.copy(videoResize = next) }
+                },
+                onChannelList = if (live && req.isLive) {
+                    { panelOpen = false; channelListOpen = true }
+                } else null,
+            )
+        }
+
+        // Channel banner after every channel change (hidden while the controls or a panel are up).
+        if (live && req.isLive && infoAt != 0L && !controllerVisible && !panelOpen && !channelListOpen && !catchupOpen && errorText == null) {
+            LiveInfoBanner(
+                Graph.catalog.catalog.value.byKey[req.itemKey], req.title,
+                Modifier.align(Alignment.BottomCenter).padding(start = 48.dp, end = 48.dp, bottom = 36.dp).width(760.dp),
+            )
+        }
+
+        if (typedNumber.isNotEmpty()) {
+            Text(
+                typedNumber, Modifier.align(Alignment.TopEnd).padding(36.dp).osdCard(GoldTokens.ShapeM).padding(horizontal = 22.dp, vertical = 10.dp),
+                color = MaterialTheme.colorScheme.primary, fontSize = 34.sp, fontWeight = FontWeight.Bold, style = TabularNumbers,
+            )
+        }
+
+        if (sleeping) {
+            Box(Modifier.fillMaxSize().background(Color(0xCC000000))) {
+                Text(
+                    "Sleep timer ended – playback stopped.\nOK = keep watching   ·   Back = leave",
+                    Modifier.align(Alignment.Center).osdCard(GoldTokens.ShapeL).padding(24.dp),
+                    color = GoldTokens.TextHi, fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        if (channelListOpen) {
+            val tabs = remember(req.itemKey) { channelTabs() }
+            ChannelListPanel(
+                tabs = tabs, currentKey = req.itemKey, focus = channelListFocus,
+                onPick = { ch, list ->
+                    channelListOpen = false
+                    switchTo(ch, list.map { it.key })
+                },
+                onClose = { channelListOpen = false },
             )
         }
 
@@ -875,6 +1094,9 @@ private fun OptionsPanel(
     onToggleStats: () -> Unit,
     onReconnect: () -> Unit,
     onCatchupList: () -> Unit,
+    resizeMode: String = "fit",
+    onResize: () -> Unit = {},
+    onChannelList: (() -> Unit)? = null,
 ) {
     @Suppress("UNUSED_VARIABLE") val v = tracksVersion // recompose when tracks change
     val tracks = player.currentTracks
@@ -972,7 +1194,18 @@ private fun OptionsPanel(
                 Option("Clear saved marks", false, Modifier) { onMark("clear") }
             }
 
+            if (onChannelList != null) {
+                Header("Channels")
+                Option("☰  Channel list  (or OK while watching)", false, Modifier) { onChannelList() }
+            }
+
             Header("Playback")
+            // Each press moves on to the next choice; the panel stays open.
+            Option(SleepTimer.label(), SleepTimer.minutes > 0, Modifier) { SleepTimer.cycle() }
+            Option(
+                "Picture: " + when (resizeMode) { "stretch" -> "Stretch (fill the screen)"; "zoom" -> "Zoom (crop the edges)"; else -> "Fit (whole picture)" },
+                resizeMode != "fit", Modifier,
+            ) { onResize() }
             Option("Stream stats overlay", statsOn, Modifier) { onToggleStats() }
             Option("Reconnect stream now", false, Modifier) { onReconnect() }
 

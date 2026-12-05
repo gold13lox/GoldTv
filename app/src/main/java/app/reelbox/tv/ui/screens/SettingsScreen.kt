@@ -173,6 +173,12 @@ fun SettingsTab(vm: AppViewModel) {
         Choices(listOf("ts" to "MPEG-TS (.ts)", "m3u8" to "HLS (.m3u8)"), s.liveFormat) { v -> set { it.copy(liveFormat = v) } }
         Label("Show your provider's own channel categories too")
         Choices(listOf(false to "No, just tidy groups", true to "Yes"), s.showProviderCategories) { v -> set { it.copy(showProviderCategories = v) } }
+        Label("OK on a channel in Live TV")
+        Choices(listOf(false to "Preview first, OK again for full screen", true to "Full screen at once"), s.liveOkFullScreen) { v -> set { it.copy(liveOkFullScreen = v) } }
+        Label("Picture shape in the player")
+        Choices(listOf("fit" to "Fit (whole picture)", "stretch" to "Stretch", "zoom" to "Zoom"), s.videoResize) { v -> set { it.copy(videoResize = v) } }
+        Label("Recently watched channels (${s.recentChannels.size})")
+        TvButton("Clear the Recent list", { set { it.copy(recentChannels = emptyList()) }; vm.say("Recent channels cleared") })
 
         // ---------------- Metadata ----------------
         SmoothPlaybackSettings()
