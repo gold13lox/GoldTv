@@ -55,6 +55,9 @@ key DPAD_UP DPAD_UP DPAD_UP DPAD_UP; sleep 1; shot live-up-wrap
 
 tab 6; sleep 5; shot guide
 tab 8; sleep 3; shot settings
+# Settings -> profile: walk down to the Profiles card, press Edit, type in the name box, look around
+for i in $(seq 1 40); do adb shell input keyevent DPAD_DOWN; sleep 0.25; done; sleep 1; shot settings-down40
+for i in $(seq 1 12); do adb shell input keyevent DPAD_UP; sleep 0.25; done; sleep 1; shot settings-up12
 
 # Cold start: how long until the app is usable again?
 adb shell am force-stop app.goldtv.tv

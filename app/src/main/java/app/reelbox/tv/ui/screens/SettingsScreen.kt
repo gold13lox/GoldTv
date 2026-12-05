@@ -221,11 +221,23 @@ private fun ProfileEditor(p: Profile) {
     Column(Modifier.padding(top = 10.dp)) {
         Box(Modifier.width(520.dp)) { Field("Name", p.name) { v -> upd { it.copy(name = v) } } }
         val ctx = androidx.compose.ui.platform.LocalContext.current
-        Text(
-            "Photo: open the Phone remote page on your phone (Settings → Phone remote), tap Profiles, and pick a picture " +
-                "from your phone (Amazon Photos, Google Photos, your camera roll…).",
-            Modifier.padding(top = 6.dp), color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp,
-        )
+        val st by Graph.store.state.collectAsState()
+        val remoteOn = st.settings.phoneRemoteEnabled
+        val addr = phoneRemoteAddress()
+        val pinNow by app.reelbox.tv.data.PhoneRemoteServer.pin.collectAsState()
+        Text("Photo", Modifier.padding(top = 14.dp, bottom = 4.dp), color = GoldTokens.TextDim, fontSize = 14.sp)
+        if (!remoteOn) {
+            Text(
+                "A photo is picked on your phone (Amazon Photos, Google Photos, camera roll). Turn on the phone page first:",
+                color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp,
+            )
+            Box(Modifier.padding(top = 6.dp)) { TvButton("Turn on phone page", { Graph.store.updateSettings { it.copy(phoneRemoteEnabled = true) } }, primary = true) }
+        } else {
+            Text("1. On your phone (same Wi-Fi) open:", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+            Text(addr ?: "Starting… (if this stays, the TV's network address wasn't found)", fontSize = 22.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary)
+            Text("2. Enter the PIN  $pinNow  (first time only), tap Profiles, pick this profile and choose a picture.", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+            Text("Page won't open? A VPN on the phone or TV can block it: allow local network access.", color = Color.White.copy(alpha = 0.45f), fontSize = 12.sp)
+        }
         if (p.avatar != null) {
             Box(Modifier.padding(top = 6.dp)) { TvButton("Remove photo", { app.reelbox.tv.data.Avatars.remove(ctx, p.id) }) }
         }

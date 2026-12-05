@@ -29,7 +29,7 @@ import kotlinx.coroutines.withContext
 
 /** "http://<tv-ip>:<port>" while the phone remote runs; looked up off the main thread. */
 @Composable
-private fun phoneRemoteAddress(): String? {
+fun phoneRemoteAddress(): String? {
     val port by PhoneRemoteServer.port.collectAsState()
     val address by produceState<String?>(null, port) {
         value = if (port == 0) null else withContext(Dispatchers.IO) { PhoneRemoteServer.address() }
