@@ -212,6 +212,7 @@ internal object ChannelOrder {
         "dw" to "dw",
         // Sports: Canada, then the big US networks and leagues, then the rest
         "tsn" to "tsn",
+        "flo" to "flo ?sports|flo ?hockey|flsp|flo",
         "sportsnet" to "sportsnet|sn(?= ?(?:1|one|360|east|west|ontario|pacific|world|now|\\+)(?![a-z]))",
         "onesoccer" to "one ?soccer",
         "espn" to "espnews|espnu|espn",
@@ -267,6 +268,8 @@ internal object ChannelOrder {
 
     // ------------------------------------------------------------------ network names for the drop-downs
 
+    const val FLO = "FloSports"
+
     /** How a network is written in the Live TV drop-downs (News → CBC, CNN…; Sports → TSN, Sportsnet…). */
     private val DISPLAY: Map<String, String> = mapOf(
         "cbc news" to "CBC News", "ctv news" to "CTV News", "global news" to "Global News", "cp24" to "CP24", "cpac" to "CPAC",
@@ -275,7 +278,7 @@ internal object ChannelOrder {
         "nbc news" to "NBC News", "newsnation" to "NewsNation", "hln" to "HLN", "fox business" to "Fox Business",
         "weather" to "Weather", "newsmax" to "Newsmax", "al jazeera" to "Al Jazeera", "gb news" to "GB News",
         "euronews" to "Euronews", "france 24" to "France 24", "dw" to "DW",
-        "tsn" to "TSN", "sportsnet" to "Sportsnet", "onesoccer" to "OneSoccer", "espn" to "ESPN", "fox sports" to "Fox Sports",
+        "tsn" to "TSN", "flo" to FLO, "sportsnet" to "Sportsnet", "onesoccer" to "OneSoccer", "espn" to "ESPN", "fox sports" to "Fox Sports",
         "nbc sports" to "NBC Sports", "cbs sports" to "CBS Sports", "tnt" to "TNT / TBS", "nfl" to "NFL", "nba" to "NBA",
         "mlb" to "MLB", "nhl" to "NHL", "golf" to "Golf", "big ten" to "Big Ten", "sec" to "SEC", "acc" to "ACC",
         "sky sports" to "Sky Sports", "tnt sports uk" to "BT Sport", "bein" to "beIN Sports", "dazn" to "DAZN",

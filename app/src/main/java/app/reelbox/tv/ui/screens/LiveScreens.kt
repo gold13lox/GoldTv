@@ -117,6 +117,8 @@ import app.reelbox.tv.ui.screens.live.Pane
 import app.reelbox.tv.ui.screens.live.applyHidden
 import app.reelbox.tv.ui.screens.live.channelNumbers
 import app.reelbox.tv.ui.screens.live.filterGroup
+import app.reelbox.tv.ui.Tab
+import app.reelbox.tv.ui.screens.live.SEARCH_ROW_KEY
 import app.reelbox.tv.ui.screens.live.hasSportsLevel
 import app.reelbox.tv.ui.screens.live.hasThirdLevel
 import app.reelbox.tv.ui.screens.live.sectionOf
@@ -265,6 +267,7 @@ fun LiveTab(vm: AppViewModel) {
                     }
                 },
                 onOptions = { ctrl.groupActionsFor = group },
+                onSearch = { vm.tab = Tab.SEARCH },
             )
             Spacer(Modifier.width(8.dp))
             ChannelsPane(
@@ -435,6 +438,7 @@ private fun GroupsPane(
     refocus: Int,
     onEnterGroup: (String) -> Unit,
     onOptions: () -> Unit,
+    onSearch: () -> Unit,
 ) {
     val registry = remember { FocusRegistry() }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (groups.indexOf(selected) - 3).coerceAtLeast(0))
@@ -549,6 +553,12 @@ private fun GroupsPane(
                 )
             }
         }
+        GroupActionRow(
+            "🔍  Search", SEARCH_ROW_KEY, registry,
+            onFocused = { ctrl.focusedGroup = null; focusedRow[0] = SEARCH_ROW_KEY },
+            onClick = onSearch,
+            modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 4.dp),
+        )
         GroupActionRow(
             "☰  Options", OPTIONS_ROW_KEY, registry,
             onFocused = { ctrl.focusedGroup = null; focusedRow[0] = OPTIONS_ROW_KEY },
@@ -812,6 +822,7 @@ fun GuideTab(vm: AppViewModel) {
     Column(Modifier.fillMaxSize().padding(top = 20.dp)) {
         GuideInfo(focused)
         LazyRow(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { Chip("🔍 Search", false, { vm.tab = Tab.SEARCH }) }
             item { Chip("◀ Earlier", false, { start -= 3_600_000L }) }
             item { Chip("Now", false, { start = now - now % 1_800_000L }) }
             item { Chip("Later ▶", false, { start += 3_600_000L }) }

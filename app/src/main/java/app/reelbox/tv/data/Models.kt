@@ -273,6 +273,8 @@ data class AppSettings(
     val videoResize: String = "fit",
     /** "Remind me" entries for upcoming programmes (see [Reminders]). */
     val reminders: List<Reminder> = emptyList(),
+    /** The last few things typed into Search, newest first (shown as shortcuts under the search box). */
+    val recentSearches: List<String> = emptyList(),
 )
 
 @Serializable

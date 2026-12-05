@@ -36,7 +36,7 @@ internal object LiveIndexStore {
      * Bump whenever the sorting rules change (anything in [Countries], [ChannelTypes] or
      * [ChannelOrder]): indexes saved by an older build are then worked out again.
      */
-    private const val RULES_VERSION = 2
+    private const val RULES_VERSION = 3
     private const val FILE_NAME = "live_index.bin"
 
     /** Where the index is kept (the app's files directory); null = memory only. Set once at start-up. */

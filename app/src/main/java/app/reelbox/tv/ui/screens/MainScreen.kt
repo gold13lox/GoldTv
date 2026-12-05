@@ -85,6 +85,7 @@ import app.reelbox.tv.ui.components.VSpace
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -778,6 +779,14 @@ fun SearchTab(vm: AppViewModel) {
         titles = found.filter { it.kind != Kind.LIVE }
         people = withContext(Dispatchers.Default) { lib.searchPeople(q) }
         searching = false
+        // Remember what was searched (once typing has stopped and it found something): the last five show as shortcuts.
+        if (q.trim().length >= 2 && found.isNotEmpty()) launch {
+            delay(2500)
+            val t = q.trim()
+            Graph.store.updateSettings { st ->
+                st.copy(recentSearches = (listOf(t) + st.recentSearches.filterNot { it.equals(t, ignoreCase = true) || t.startsWith(it, ignoreCase = true) }).take(5))
+            }
+        }
         // Programme titles in the TV guide: on now, or starting within a day.
         programmes = withContext(Dispatchers.Default) {
             GuideSearch.find(
@@ -791,6 +800,12 @@ fun SearchTab(vm: AppViewModel) {
             Field("Search movies, series, channels, TV programmes, people… (typos are fine)", query) { query = it }
         }
         PhoneRemoteHint(Modifier.padding(start = 40.dp, top = 2.dp))
+        val recentSearches = Graph.store.state.collectAsState().value.settings.recentSearches
+        if (recentSearches.isNotEmpty()) {
+            LazyRow(contentPadding = PaddingValues(horizontal = 40.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(recentSearches, key = { it }) { r -> Chip("↺ $r", r.equals(query.trim(), ignoreCase = true), { query = r }) }
+            }
+        }
         val nothing = titles.isEmpty() && channels.isEmpty() && people.isEmpty() && programmes.isEmpty()
         when {
             query.isBlank() -> Centered(

@@ -63,7 +63,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
             runCatching { if (file.exists()) cache.putAll(readCache()) }
             version.update { it + 1 }
             while (isActive) {
-                delay(20_000)
+                delay(60_000)
                 if (dirty) { dirty = false; save() }
             }
         }
@@ -125,7 +125,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
                 if (!isActive) break
                 if (!needsFetch(it.key)) continue
                 gate.withPermit { runCatching { fetch(it) }.getOrNull()?.let { m -> put(it.key, m) } }
-                delay(60) // stay well under TMDB's rate limit
+                delay(200) // gentle on a Fire TV Stick (and well under TMDB's rate limit): this runs while the user browses
             }
         }
     }

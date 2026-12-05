@@ -142,10 +142,12 @@ internal object Countries {
             val sub = raw?.sub.orEmpty()
             val info = folderInfo.getOrPut(sub) { ChannelTypes.categoryInfo(sub) }
             val n = ChannelTypes.norm(c.title)
-            val type = ChannelTypes.classify(info, n, c.genres.firstOrNull())
+            // FloSports event channels sit in pay-per-view folders: they belong under Sports → FloSports.
+            val net = ChannelOrder.networkLabel(c.title, news = false)
+            val type = if (net == ChannelOrder.FLO) "Sports" else ChannelTypes.classify(info, n, c.genres.firstOrNull())
             val country = raw?.country ?: OTHER
             val sport = when (type) {
-                "Sports" -> ChannelOrder.networkLabel(c.title, news = false)
+                "Sports" -> net
                     ?: ChannelTypes.sportNorm(info.norm, n, country).let { if (it == ChannelTypes.GENERAL_SPORTS) OTHER_SPORTS else "\u0001$it" }
                 "News" -> ChannelOrder.networkLabel(c.title, news = true) ?: OTHER_NEWS
                 else -> null

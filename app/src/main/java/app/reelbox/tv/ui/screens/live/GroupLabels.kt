@@ -9,6 +9,9 @@ internal const val GROUP_RECENT = "Recent"
 /** Focus key of the "Options" row under the groups list (can't clash with a group name). */
 internal const val OPTIONS_ROW_KEY = "\u0000group-options"
 
+/** Focus key of the "Search" row above it. */
+internal const val SEARCH_ROW_KEY = "\u0000group-search"
+
 /**
  * The groups list in display order: Favorites, Recent, All, the English-speaking countries, then the
  * rest (see [GroupOrder]). [groups] is what [liveGroups] built.
