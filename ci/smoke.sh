@@ -3,7 +3,7 @@
 set -u
 exec 2>&1
 # hard stop so the job can never hang
-( sleep 840; echo TIMEOUT; pkill -f 'http.server 8000'; kill -9 $$ ) </dev/null >/dev/null 2>&1 &
+( sleep 1200; echo TIMEOUT; pkill -f 'http.server 8000'; kill -9 $$ ) </dev/null >/dev/null 2>&1 &
 mkdir -p shots
 N=0
 shot() { N=$((N+1)); adb exec-out screencap -p > "shots/$(printf %02d $N)-$1.png"; echo "shot $N $1"; }
@@ -24,7 +24,7 @@ curl -s -m 20 -o /dev/null -w "form post: %{http_code}\n" \
   --data-urlencode "type=m3u" --data-urlencode "name=Test" --data-urlencode "m3u=http://127.0.0.1:8000/test.m3u" \
   --data-urlencode "epg=" --data-urlencode "tmdb=" --data-urlencode "omdb=" http://127.0.0.1:8686/ || true
 sleep 3; shot loading
-sleep 30; shot profiles
+sleep 75; shot profiles
 key DPAD_CENTER; sleep 8; shot home
 key DPAD_RIGHT; sleep 2; shot home-right
 key DPAD_DOWN; sleep 2; shot home-down1
@@ -61,6 +61,14 @@ adb shell input keyevent DPAD_RIGHT; sleep 1
 for i in $(seq 1 40); do adb shell input keyevent DPAD_DOWN; sleep 0.25; done; sleep 1; shot settings-down40
 for i in $(seq 1 12); do adb shell input keyevent DPAD_UP; sleep 0.25; done; sleep 1; shot settings-up12
 
+# An update: the new version is installed over the running app, then opened a few times.
+for n in 1 2 3 4; do
+  adb install -r GoldTv.apk >/dev/null
+  adb shell monkey -p app.goldtv.tv -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1
+  sleep 6; shot update-open-$n
+  adb shell pidof app.goldtv.tv > /dev/null && echo "open $n: running" | tee -a shots/update.txt || echo "open $n: NOT RUNNING" | tee -a shots/update.txt
+  sleep 6
+done
 # Uninstall + reinstall (this is how the TV home icon gets refreshed): is the setup restored?
 adb shell am force-stop app.goldtv.tv; sleep 2
 adb shell uninstall app.goldtv.tv >/dev/null 2>&1 || adb uninstall app.goldtv.tv

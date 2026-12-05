@@ -31,7 +31,7 @@ for g, names in live.items():
     for n in names: ch(n, g, n.lower().replace(" ", "") + ".x")
 # bulk so lists are long, like a real playlist
 for cc, group in [("AR","AR| ARABIC"),("FR","FR| FRANCE"),("DE","DE| GERMANY"),("TR","TR| TURKEY"),("IN","IN| INDIA"),("ES","ES| SPAIN"),("IT","IT| ITALY"),("PL","PL| POLAND"),("BR","BR| BRAZIL"),("US","US| LOCALS"),("CA","CA| LOCALS")]:
-    for i in range(1, 260):
+    for i in range(1, 1500):
         ch(f"{cc}: Channel {i}" + (" HD" if i % 3 == 0 else ""), group)
 en = ["The Shawshank Redemption (1994)","The Godfather (1972)","The Dark Knight (2008)","Pulp Fiction (1994)","Forrest Gump (1994)","Inception (2010)","Fight Club (1999)","The Matrix (1999)","Goodfellas (1990)","Interstellar (2014)","Gladiator (2000)","Jurassic Park (1993)","Back to the Future (1985)","The Lion King (1994)","Spider-Man: No Way Home (2021)","Top Gun: Maverick (2022)","Oppenheimer (2023)","Barbie (2023)","Dune (2021)","Home Alone (1990)","Elf (2003)","Die Hard (1988)","Jaws (1975)","Alien (1979)","The Big Lebowski (1998)","Superbad (2007)","Mad Max: Fury Road (2015)","Parasite (2019)","Spirited Away (2001)","Amelie (2001)"]
 ar = ["فيلم الممر","فيلم الفيل الأزرق","فيلم ولاد رزق","فيلم كيرة والجن","فيلم الجزيرة","فيلم تيتو","فيلم إبراهيم الأبيض","فيلم الكنز"]
@@ -46,7 +46,7 @@ for rep in range(12):
     for n in en:
         i += 1; mv(("EN| " if rep % 2 == 0 else "") + n + ("" if rep == 0 else f" [{rep}]"), "EN | MOVIES" if rep % 3 else "NETFLIX MOVIES", i)
 for cc, word in [("TR","Film"),("IN","Movie"),("FR","Film"),("DE","Film")]:
-    for k in range(120):
+    for k in range(9000):
         i += 1; mv(f"{cc}| {word} {k+1}", f"{cc} | MOVIES", i)
 for s in ["Breaking Bad","The Office","Game of Thrones","Stranger Things","South Park"]:
     for e in range(1, 9):
