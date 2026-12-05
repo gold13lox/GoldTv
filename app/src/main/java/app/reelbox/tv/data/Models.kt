@@ -259,6 +259,15 @@ data class AppSettings(
     val phoneRemoteEnabled: Boolean = true,
     /** Optional fine-grained GitHub token (Issues: read & write on the GoldTv repo) so crash reports post themselves. */
     val githubCrashToken: String = "",
+    // ---- Watching comfort (keep new fields at the end) ----
+    /** Live channels watched most recently, newest first (see [Recents]): "Recent" group, last-channel button. */
+    val recentChannels: List<String> = emptyList(),
+    /** OK on a channel in Live TV: false = preview first, OK again for full screen (TiviMate); true = full screen at once. */
+    val liveOkFullScreen: Boolean = false,
+    /** Picture shape in the full-screen player: "fit" | "stretch" | "zoom". */
+    val videoResize: String = "fit",
+    /** "Remind me" entries for upcoming programmes (see [Reminders]). */
+    val reminders: List<Reminder> = emptyList(),
 )
 
 @Serializable
