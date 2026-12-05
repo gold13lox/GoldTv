@@ -21,7 +21,7 @@ import java.util.Locale
  * the owner can read/copy them from Settings → Crash reports or the Phone remote's "Report" tab.
  */
 object CrashReports {
-    private const val KEEP = 5
+    private const val KEEP = 200
     private lateinit var dir: File
     private var versionLine = ""
 
@@ -35,6 +35,8 @@ object CrashReports {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { write(thread, error) }
+            // Best effort: try to post it straight away (the app is about to die, so wait at most 3 seconds).
+            runCatching { uploadPending().also { it?.join(3_000) } }
             previous?.uncaughtException(thread, error)
         }
         // Tell the owner once, on the next launch.
@@ -88,32 +90,53 @@ object CrashReports {
         return t
     }
 
-    /** Post unsent reports to GitHub issues when the owner has set a token (Settings → Crash reports). */
-    fun uploadPending() {
+    /**
+     * Post unsent reports to GitHub when the owner has set a token (Settings → Crash reports).
+     * Everything goes into ONE running issue ("GoldTv crash log"), one comment per crash, oldest first.
+     */
+    fun uploadPending(): Thread? {
         val token = runCatching { app.reelbox.tv.Graph.store.state.value.settings.githubCrashToken.trim() }.getOrDefault("")
-        if (token.isEmpty()) return
-        Thread {
-            for (f in list().filter { !File(dir, it.name + ".sent").exists() }.take(3)) {
-                runCatching {
-                    val text = redact(f.readText())
-                    val first = text.lines().firstOrNull { it.contains("Exception") || it.contains("Error") }?.trim()?.take(90) ?: "crash"
-                    val body = kotlinx.serialization.json.buildJsonObject {
-                        put("title", kotlinx.serialization.json.JsonPrimitive("Crash: $first"))
-                        put("body", kotlinx.serialization.json.JsonPrimitive("Sent automatically by GoldTv.\n\n```text\n${text.take(60_000)}\n```"))
-                    }.toString()
-                    val req = okhttp3.Request.Builder()
-                        .url("https://api.github.com/repos/gold13lox/GoldTv/issues")
-                        .header("Authorization", "Bearer $token")
-                        .header("Accept", "application/vnd.github+json")
-                        .post(body.toRequestBody("application/json".toMediaTypeOrNull()))
-                        .build()
-                    Net.client.newCall(req).execute().use { r ->
-                        if (r.code == 201) File(dir, f.name + ".sent").writeText("1")
-                        else android.util.Log.w("CrashReports", "GitHub upload failed: ${r.code}")
+        if (token.isEmpty() || !::dir.isInitialized) return null
+        return Thread {
+            synchronized(this) {
+                val pending = list().filter { !File(dir, it.name + ".sent").exists() }.reversed().take(25)
+                if (pending.isEmpty()) return@synchronized
+                val api = "https://api.github.com/repos/gold13lox/GoldTv/issues"
+                fun post(url: String, json: String): okhttp3.Response = Net.client.newCall(
+                    okhttp3.Request.Builder().url(url)
+                        .header("Authorization", "Bearer $token").header("Accept", "application/vnd.github+json")
+                        .post(json.toRequestBody("application/json".toMediaTypeOrNull())).build(),
+                ).execute()
+                fun obj(vararg kv: Pair<String, String>) = kotlinx.serialization.json.buildJsonObject {
+                    kv.forEach { (k, v) -> put(k, kotlinx.serialization.json.JsonPrimitive(v)) }
+                }.toString()
+                val idFile = File(dir, ".log_issue")
+                var issue = runCatching { idFile.readText().trim().toInt() }.getOrNull()
+                for (f in pending) {
+                    runCatching {
+                        val text = redact(f.readText())
+                        val body = "```text\n${text.take(60_000)}\n```"
+                        if (issue == null) {
+                            post(api, obj("title" to "GoldTv crash log", "body" to "Crashes sent automatically by GoldTv, one comment each.\n\n$body")).use { r ->
+                                if (r.code == 201) {
+                                    issue = Regex(""""number"\s*:\s*(\d+)""").find(r.body?.string().orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+                                    issue?.let { idFile.writeText(it.toString()) }
+                                    if (issue != null) File(dir, f.name + ".sent").writeText("1")
+                                } else android.util.Log.w("CrashReports", "GitHub upload failed: ${r.code}")
+                            }
+                        } else {
+                            post("$api/$issue/comments", obj("body" to body)).use { r ->
+                                if (r.code == 201) File(dir, f.name + ".sent").writeText("1")
+                                else {
+                                    android.util.Log.w("CrashReports", "GitHub upload failed: ${r.code}")
+                                    if (r.code == 404 || r.code == 410) { idFile.delete(); issue = null }
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }.apply { isDaemon = true }.start()
+        }.apply { isDaemon = true; start() }
     }
 
     /** Newest first. */
