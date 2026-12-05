@@ -58,19 +58,41 @@ class UserStore(context: Context) {
         backupNow()
     }
 
-    /** Writes the backup copy. Returns null on success, else a plain reason. */
+    /** Writes the backup copy (settings plus the small profile photos). Returns null on success, else a plain reason. */
     fun backupNow(): String? {
-        if (state.value.sources.isEmpty()) return "Nothing to back up yet: add a playlist first"
-        return Backup.write(appContext, Net.json.encodeToString(AppState.serializer(), state.value))
+        val st = state.value
+        if (st.sources.isEmpty()) return "Nothing to back up yet: add a playlist first"
+        val text = buildString {
+            append(Net.json.encodeToString(AppState.serializer(), st))
+            append(AVATAR_MARK)
+            st.profiles.mapNotNull { it.avatar }.distinct().forEach { name ->
+                runCatching {
+                    val f = Avatars.file(appContext, name) ?: return@runCatching
+                    if (f.length() < 600_000) append(name).append(' ')
+                        .append(android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)).append('\n')
+                }
+            }
+        }
+        return Backup.write(appContext, text)
     }
 
     /** Loads the backup copy if there is one. Returns true when the state was replaced. */
     fun restoreBackup(): Boolean {
         val text = Backup.read(appContext) ?: return false
-        val restored = runCatching { Net.json.decodeFromString(AppState.serializer(), text) }.getOrNull() ?: return false
+        val json = text.substringBefore(AVATAR_MARK)
+        val restored = runCatching { Net.json.decodeFromString(AppState.serializer(), json) }.getOrNull() ?: return false
         if (restored.sources.isEmpty()) return false
+        if (AVATAR_MARK in text) text.substringAfter(AVATAR_MARK).lineSequence().forEach { line ->
+            runCatching {
+                val name = line.substringBefore(' ')
+                if (name.isBlank() || '/' in name || ' ' !in line) return@runCatching
+                File(Avatars.dir(appContext), name).writeBytes(android.util.Base64.decode(line.substringAfter(' '), android.util.Base64.NO_WRAP))
+            }
+        }
         state.value = restored
         saveNow()
         return true
     }
+
+    private companion object { const val AVATAR_MARK = "\n@@GOLDTV-PHOTOS@@\n" }
 }

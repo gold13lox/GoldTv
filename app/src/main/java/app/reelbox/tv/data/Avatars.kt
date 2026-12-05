@@ -40,6 +40,8 @@ object Avatars {
             st.copy(profiles = st.profiles.map { if (it.id == profileId) { old = it.avatar; it.copy(avatar = name) } else it })
         }
         old?.let { file(ctx, it)?.delete() }
+        // Keep the reinstall backup in step, so the photo survives too.
+        Thread { runCatching { Graph.store.backupNow() } }.start()
         return true
     }
 
