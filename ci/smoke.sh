@@ -68,7 +68,7 @@ adb install -r GoldTv.apk
 adb shell pm grant app.goldtv.tv android.permission.READ_EXTERNAL_STORAGE; adb shell pm grant app.goldtv.tv android.permission.WRITE_EXTERNAL_STORAGE
 adb shell monkey -p app.goldtv.tv -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1
 sleep 12; shot reinstall-12s
-adb shell ls -la /sdcard/Download | tee shots/downloads.txt
+adb shell ls -laR /sdcard/Music /sdcard/Download | tee shots/downloads.txt
 # Cold start: how long until the app is usable again?
 adb shell am force-stop app.goldtv.tv
 adb shell am start -W -n app.goldtv.tv/app.reelbox.tv.MainActivity | grep -E "TotalTime|WaitTime" | tee shots/coldstart.txt

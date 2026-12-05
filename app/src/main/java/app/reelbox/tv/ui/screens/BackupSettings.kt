@@ -37,7 +37,7 @@ fun BackupSettings(vm: AppViewModel) {
             style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
         )
         Text(
-            "GoldTv keeps a copy of your playlists, profiles, favourites and settings in the Downloads folder (${Backup.NAME}). " +
+            "GoldTv keeps a copy of your playlists, profiles, favourites and settings in the Music folder (GoldTv/${Backup.NAME}: it looks like a music file but is only your settings). " +
                 "If you uninstall and reinstall GoldTv (this makes the TV home screen show the new icon), it puts everything back by itself the first time it opens. " +
                 "The file stays on this TV and contains your playlist login, so don't share it.",
             color = dim, fontSize = 13.sp,
@@ -49,10 +49,10 @@ fun BackupSettings(vm: AppViewModel) {
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (activity != null && !activity.hasStorage()) TvButton("Allow storage access", { activity.askStorage() }, primary = true)
             TvButton("Back up now", {
-                status = if (activity?.hasStorage() == false) "Allow storage access first" else Graph.store.backupNow() ?: "Backed up to Downloads/${Backup.NAME}"
+                status = if (activity?.hasStorage() == false) "Allow storage access first" else Graph.store.backupNow() ?: "Backed up to Music/GoldTv/${Backup.NAME}"
             })
             TvButton("Restore from backup", {
-                status = if (Backup.exists(ctx) && Graph.store.restoreBackup()) { vm.restored(); null } else "No usable backup found in Downloads"
+                status = if (Backup.exists(ctx) && Graph.store.restoreBackup()) { vm.restored(); null } else "No usable backup found"
             })
         }
     }

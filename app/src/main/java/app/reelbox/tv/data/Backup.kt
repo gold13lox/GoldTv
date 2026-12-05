@@ -8,15 +8,16 @@ import android.provider.MediaStore
 import java.io.File
 
 /**
- * Copy of the whole app state (playlists, logins, profiles, favourites, settings) in the public Downloads folder,
+ * Copy of the whole app state (playlists, logins, profiles, favourites, settings) in shared storage,
  * so you can uninstall and reinstall GoldTv (to refresh the TV home-screen icon) without setting everything up again.
  * The file is only ever on the TV, never uploaded anywhere. It contains your playlist login, so don't share it.
- * Android 10+ (Fire OS 8) goes through MediaStore; older Fire OS writes the file directly.
+ * Android 10+ (Fire OS 8) only lets a reinstalled app see other files if they are media, so the copy is stored
+ * as a (fake) audio file in Music/GoldTv: it is just JSON text. Older Fire OS writes a plain file in Downloads.
  */
 object Backup {
-    const val NAME = "GoldTv-backup.json"
+    const val NAME = "GoldTv-backup.mp3"
 
-    private fun file() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), NAME)
+    private fun file() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GoldTv-backup.json")
 
     /** Returns null on success, or a plain-language reason. */
     fun write(ctx: Context, json: String): String? {
@@ -41,7 +42,7 @@ object Backup {
 
     private fun writeMediaStore(ctx: Context, json: String) {
         val r = ctx.contentResolver
-        val coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val coll = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         // Reuse our own earlier copy when we can; otherwise add a fresh one (read() picks the newest).
         val existing = r.query(coll, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(NAME), null)?.use {
             if (it.moveToFirst()) android.content.ContentUris.withAppendedId(coll, it.getLong(0)) else null
@@ -50,8 +51,8 @@ object Backup {
         if (uri != null) return
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, NAME)
-            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.MIME_TYPE, "audio/mpeg")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/GoldTv")
         }
         val fresh = r.insert(coll, values) ?: error("insert failed")
         r.openOutputStream(fresh, "wt")!!.use { it.write(json.toByteArray()) }
@@ -59,7 +60,7 @@ object Backup {
 
     private fun readMediaStore(ctx: Context): String? {
         val r = ctx.contentResolver
-        val coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val coll = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         r.query(
             coll, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("GoldTv-backup%"),
             "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
