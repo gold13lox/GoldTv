@@ -111,6 +111,8 @@ class Library(
     fun allowed(item: CatalogItem, p: Profile?): Boolean {
         if (p == null) return true
         if (item.adult && (p.hideAdult || p.isKid)) return false
+        // Nothing else to check for an ordinary profile: skip working out the genres of every title.
+        if (!p.isKid && p.blockedGenres.isEmpty()) return true
         val g = genres(item)
         if (p.blockedGenres.isNotEmpty() && g.any { it in p.blockedGenres }) return false
         if (p.isKid) {

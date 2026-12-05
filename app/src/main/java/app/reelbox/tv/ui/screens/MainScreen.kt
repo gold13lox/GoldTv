@@ -210,6 +210,24 @@ private val HOME_GENRES = listOf("Action", "Comedy", "Anime", "Sci-Fi", "Thrille
  */
 private val rowCache = java.util.concurrent.ConcurrentHashMap<String, List<Library.Row>>()
 
+/**
+ * A few rows that are cheap to work out (only the newest few hundred titles are looked at), shown at once
+ * while the full set of rows is being built. With 100,000+ titles the full build can take a Fire TV Stick
+ * a minute or more the first time; the screen must never sit empty for that long.
+ */
+private fun quickRows(vm: AppViewModel, kind: Kind?): List<Library.Row> {
+    val lib = Graph.library
+    val p = vm.profile ?: return emptyList()
+    val c = Graph.catalog.catalog.value
+    fun newest(all: List<CatalogItem>) =
+        all.sortedByDescending { it.added }.asSequence().take(600).filter { lib.allowed(it, p) && lib.recommendable(it) }.take(30).toList()
+    val rows = ArrayList<Library.Row>()
+    rows += Library.Row("Continue watching", lib.continueWatching(p.id).filter { kind == null || it.kind == kind })
+    if (kind == null || kind == Kind.MOVIE) rows += Library.Row("Recently added movies", newest(c.movies))
+    if (kind == null || kind == Kind.SERIES) rows += Library.Row("Recently added series", newest(c.series))
+    return rows.filter { it.items.size >= 3 || it.title == "Continue watching" && it.items.isNotEmpty() }
+}
+
 @Composable
 fun HomeTab(vm: AppViewModel) {
     val lib = Graph.library
@@ -221,8 +239,13 @@ fun HomeTab(vm: AppViewModel) {
     var hero by remember { mutableStateOf(rowCache[cacheKey]?.firstOrNull()?.items?.firstOrNull()) }
 
     val rows by produceState(rowCache[cacheKey] ?: emptyList(), catalog, p, vm.trending, pdata) {
+        if (value.isEmpty()) {
+            value = withContext(Dispatchers.Default) { quickRows(vm, null) }
+            if (hero == null) hero = value.firstOrNull()?.items?.firstOrNull()
+        }
         while (true) {
-            value = withContext(Dispatchers.Default) { buildHomeRows(vm) }
+            val built = withContext(Dispatchers.Default) { buildHomeRows(vm) }
+            if (built.isNotEmpty() || value.isEmpty()) value = built
             if (value.isNotEmpty()) rowCache[cacheKey] = value
             if (hero == null) hero = value.firstOrNull()?.items?.firstOrNull()
             delay(120_000) // refresh as metadata enriches in the background
@@ -407,8 +430,13 @@ fun BrowseTab(vm: AppViewModel, kind: Kind) {
     var hero by remember(kind) { mutableStateOf(rowCache[cacheKey]?.firstOrNull()?.items?.firstOrNull()) }
 
     val rows by produceState(rowCache[cacheKey] ?: emptyList(), catalog, p, pdata, kind) {
+        if (value.isEmpty()) {
+            value = withContext(Dispatchers.Default) { quickRows(vm, kind) }
+            if (hero == null) hero = value.firstOrNull()?.items?.firstOrNull()
+        }
         while (true) {
-            value = withContext(Dispatchers.Default) { buildBrowseRows(vm, kind) }
+            val built = withContext(Dispatchers.Default) { buildBrowseRows(vm, kind) }
+            if (built.isNotEmpty() || value.isEmpty()) value = built
             if (value.isNotEmpty()) rowCache[cacheKey] = value
             if (hero == null) hero = value.firstOrNull()?.items?.firstOrNull()
             delay(120_000) // ratings arrive in the background; re-rank every couple of minutes
