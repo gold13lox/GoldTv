@@ -39,6 +39,8 @@ class App : Application(), ImageLoaderFactory {
         }
         app.reelbox.tv.net.NetworkMonitor.start(this)
         app.reelbox.tv.data.Updater.start(this)
+        // Live TV's per-playlist index (countries, types, smart order) is kept on disk so later starts just read it.
+        app.reelbox.tv.ui.screens.live.LiveIndexStore.dir = filesDir
         // Sort live channels into countries/types in the background whenever a playlist loads,
         // so Live TV opens straight into the country view.
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {

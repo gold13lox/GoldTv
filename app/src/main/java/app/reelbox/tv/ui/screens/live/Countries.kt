@@ -81,23 +81,21 @@ internal object Countries {
         return null
     }
 
-    private fun placeOf(c: CatalogItem): Place? {
-        for (cat in c.categories) parse(cat, full = true)?.let { return it }
-        return parse(c.title, full = false)?.let { Place(it.country, "") }
-    }
-
     // One index per channel list (the list object changes when the playlist reloads).
     private var lastList: List<CatalogItem>? = null
     private var lastIndex: Map<String, Place> = emptyMap()
     private var lastOrder: List<String> = emptyList()
+    private var lastHasOther = false
 
+    /**
+     * key → place for [channels]. Lists prepared for Live TV never get here (see [LiveLists]); this is
+     * the fallback for any other list, and reuses the playlist's [LiveIndex] when it covers the channels.
+     */
     @Synchronized
     fun index(channels: List<CatalogItem>): Map<String, Place> {
         if (channels === lastList) return lastIndex
-        // Reuse the whole-playlist index built in the background at startup when it covers these channels
-        // (any filtered or re-sorted list of the same playlist), so opening Live TV is instant.
-        val global = places
-        val m: Map<String, Place> = if (global.isNotEmpty() && channels.all { it.key in global }) global else build(channels)
+        val global = LiveIndexStore.latest()?.places.orEmpty()
+        val m: Map<String, Place> = if (global.isNotEmpty() && channels.all { it.key in global }) global else places(channels)
         val order = LinkedHashSet<String>()
         var other = false
         for (c in channels) {
@@ -106,36 +104,46 @@ internal object Countries {
         }
         lastList = channels
         lastIndex = m
-        lastOrder = PINNED.filter { it in order } + order.filter { it !in PINNED }
+        lastOrder = orderCountries(order)
         lastHasOther = other
         return m
     }
 
-    // Every channel gets a country (or "Other") and a clear type (News, Sports, Reality…).
-    private fun build(channels: List<CatalogItem>): Map<String, Place> {
-        val m = HashMap<String, Place>(channels.size * 2)
+    /** Canada and the US first, then the provider's order. */
+    internal fun orderCountries(found: Collection<String>): List<String> = PINNED.filter { it in found } + found.filter { it !in PINNED }
+
+    /**
+     * Every channel gets a country (or "Other") and a clear type (News, Sports, Reality…).
+     * Slow on big playlists (regular expressions per channel): run in the background, once per playlist
+     * (see [LiveIndexStore]). Folder names repeat thousands of times, so each is analysed only once.
+     */
+    internal fun places(channels: List<CatalogItem>): Map<String, Place> {
+        val m = HashMap<String, Place>(channels.size * 4 / 3 + 16)
+        val folderPlace = HashMap<String, Place?>()
+        val folderInfo = HashMap<String, ChannelTypes.CategoryInfo>()
+        val shared = HashMap<Place, Place>()
         for (c in channels) {
-            val raw = placeOf(c)
-            val type = ChannelTypes.classify(raw?.sub.orEmpty(), c.title, c.genres.firstOrNull())
+            var raw: Place? = null
+            for (cat in c.categories) {
+                val p = if (folderPlace.containsKey(cat)) folderPlace[cat] else parse(cat, full = true).also { folderPlace[cat] = it }
+                if (p != null) { raw = p; break }
+            }
+            if (raw == null) raw = parse(c.title, full = false)?.let { Place(it.country, "") }
+            val sub = raw?.sub.orEmpty()
+            val info = folderInfo.getOrPut(sub) { ChannelTypes.categoryInfo(sub) }
+            val n = ChannelTypes.norm(c.title)
+            val type = ChannelTypes.classify(info, n, c.genres.firstOrNull())
             val country = raw?.country ?: OTHER
-            val sport = if (type == "Sports") ChannelTypes.sport(raw?.sub.orEmpty(), c.title, country) else null
-            m[c.key] = Place(country, type, sport)
+            val sport = if (type == "Sports") ChannelTypes.sportNorm(info.norm, n, country) else null
+            val place = Place(country, type, sport)
+            m[c.key] = shared.getOrPut(place) { place }
         }
         return m
     }
 
-    @Volatile private var places: Map<String, Place> = emptyMap()
-    private var placesFor: List<CatalogItem>? = null
-    private var lastHasOther = false
-
     /** Sort the whole playlist once in the background (called when a playlist finishes loading). */
     fun warm(all: List<CatalogItem>) {
-        if (all === placesFor || all.isEmpty()) return
-        val m = build(all)
-        synchronized(this) {
-            places = m
-            placesFor = all
-        }
+        if (all.isNotEmpty()) LiveIndexStore.get(all)
     }
 
     /** Countries in display order: Canada and the US first, then the provider's order. */
@@ -153,12 +161,23 @@ internal object Countries {
             val p = idx[c.key] ?: continue
             if (p.country == country && p.sport != null) present += p.sport
         }
-        val g = ChannelTypes.GENERAL_SPORTS
-        return present.filter { it != g }.sortedBy { it.lowercase() } + if (g in present) listOf(g) else emptyList()
+        return orderSports(present)
     }
 
     /** Shown first inside a country, in this order (the owner watches news and sports most). */
     private val FIRST_SUBS = listOf("News", "Sports")
+
+    /** [present] types in display order: News, Sports, then the rest A–Z with "Other" last. */
+    internal fun orderSubs(present: Collection<String>): List<String> =
+        FIRST_SUBS.filter { it in present } +
+            present.filter { it != "Other" && it !in FIRST_SUBS }.sortedBy { it.lowercase() } +
+            if ("Other" in present) listOf("Other") else emptyList()
+
+    /** [present] sports A–Z with "General sports" last. */
+    internal fun orderSports(present: Collection<String>): List<String> {
+        val g = ChannelTypes.GENERAL_SPORTS
+        return present.filter { it != g }.sortedBy { it.lowercase() } + if (g in present) listOf(g) else emptyList()
+    }
 
     /** Channel types inside one country: News, Sports, then the rest A–Z with "Other" last. */
     fun subs(channels: List<CatalogItem>, country: String): List<String> {
@@ -168,8 +187,6 @@ internal object Countries {
             val p = idx[c.key] ?: continue
             if (p.country == country) present += p.sub
         }
-        return FIRST_SUBS.filter { it in present } +
-            present.filter { it != "Other" && it !in FIRST_SUBS }.sortedBy { it.lowercase() } +
-            if ("Other" in present) listOf("Other") else emptyList()
+        return orderSubs(present)
     }
 }

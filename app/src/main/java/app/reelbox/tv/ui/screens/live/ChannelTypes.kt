@@ -72,17 +72,22 @@ internal object ChannelTypes {
         re("curling|ski|olympic|olympics") to "Winter & Olympics",
     )
 
+    // Compiled once (they used to be compiled again for every sports channel).
+    private val footballWordRe = Regex("(?<![a-z])football(?![a-z])")
+    private val soccerHintRe = Regex("soccer|premier|epl|liga|serie|bundesliga|uefa|champions|mls|fifa")
+
     /** Which sport a Sports channel is mainly about; "football" means soccer outside the US and Canada. */
-    fun sport(category: String, name: String, country: String): String {
-        val n = norm(name)
-        val c = norm(category)
+    fun sport(category: String, name: String, country: String): String = sportNorm(norm(category), norm(name), country)
+
+    /** [sport] for texts that already went through [norm]. */
+    fun sportNorm(c: String, n: String, country: String): String {
         val northAmerica = country == "United States" || country == "Canada"
-        for (text in listOf(n, c)) {
+        for (pass in 0..1) {
+            val text = if (pass == 0) n else c
             if (text.isEmpty()) continue
             for ((r, s) in sportRules) {
                 if (!r.containsMatchIn(text)) continue
-                if (s == "Soccer" && northAmerica && Regex("(?<![a-z])football(?![a-z])").containsMatchIn(text) &&
-                    !Regex("soccer|premier|epl|liga|serie|bundesliga|uefa|champions|mls|fifa").containsMatchIn(text)) {
+                if (s == "Soccer" && northAmerica && footballWordRe.containsMatchIn(text) && !soccerHintRe.containsMatchIn(text)) {
                     return "Football"
                 }
                 return s
@@ -93,33 +98,65 @@ internal object ChannelTypes {
 
     private val punct = Regex("""[|:\[\]()]+""")
     private val spaces = Regex("""\s+""")
-    private fun norm(s: String) = s.lowercase()
+    fun norm(s: String) = s.lowercase()
         .replace('_', ' ')
         .replace(punct, " ")
         .replace(spaces, " ")
         .trim()
+
+    // The rule lists split where classify() switches between them (no per-channel list copies).
+    private val categoryFirst = categoryRules.take(2)
+    private val categoryMiddle = categoryRules.takeWhile { it.second != "Entertainment" }
+    private val categoryGeneric = categoryRules.last().first
+    private val nameFirst = nameRules.take(4)
+    private val nameRest = nameRules.drop(4)
+
+    /**
+     * What a provider folder says by itself. Thousands of channels share a few hundred folders, so
+     * this is worked out once per folder name (see [Countries]) instead of once per channel.
+     */
+    class CategoryInfo(
+        /** The folder name after [norm]. */
+        val norm: String,
+        /** "24/7" or "Events & PPV": folders about how it's shown win outright. */
+        val first: String?,
+        /** The folder's own type (News, Sports…), null for generic names. */
+        val middle: String?,
+        /** A generic folder name ("ENTERTAINMENT", "GENERAL", "CHANNELS"). */
+        val generic: Boolean,
+    )
+
+    fun categoryInfo(category: String): CategoryInfo {
+        val c = norm(category)
+        if (c.isEmpty()) return CategoryInfo(c, null, null, false)
+        return CategoryInfo(
+            c,
+            categoryFirst.firstOrNull { it.first.containsMatchIn(c) }?.second,
+            categoryMiddle.firstOrNull { it.first.containsMatchIn(c) }?.second,
+            categoryGeneric.containsMatchIn(c),
+        )
+    }
 
     /**
      * @param category provider category with the country prefix already removed (may be blank)
      * @param name channel name
      * @param genre the app's own live genre guess (News/Sports/Movies/…), used as a last resort
      */
-    fun classify(category: String, name: String, genre: String?): String {
-        val n = norm(name)
-        val c = norm(category)
+    fun classify(category: String, name: String, genre: String?): String = classify(categoryInfo(category), norm(name), genre)
+
+    /** [classify] with the folder already analysed and the channel name already through [norm]. */
+    fun classify(cat: CategoryInfo, n: String, genre: String?): String {
         // Folders that are about *how* it's shown win outright: "PPV", "24/7".
-        if (c.isNotEmpty()) for ((r, t) in categoryRules.take(2)) if (r.containsMatchIn(c)) return t
+        cat.first?.let { return it }
         // A channel's own name is the strongest signal for news/sports/kids ("CBC News" in an "ENTERTAINMENT" folder).
-        for ((r, t) in nameRules.take(4)) if (r.containsMatchIn(n)) return t
-        if (c.isNotEmpty()) for ((r, t) in categoryRules) {
-            if (t == "Entertainment") break // generic folder names: let the channel name decide first
-            if (r.containsMatchIn(c)) return t
-        }
-        for ((r, t) in nameRules.drop(4)) if (r.containsMatchIn(n)) return t
-        if (c.isNotEmpty() && categoryRules.last().first.containsMatchIn(c)) return "Entertainment"
+        for ((r, t) in nameFirst) if (r.containsMatchIn(n)) return t
+        // Then the folder, unless its name is generic: those let the channel name decide first.
+        cat.middle?.let { return it }
+        for ((r, t) in nameRest) if (r.containsMatchIn(n)) return t
+        if (cat.generic) return "Entertainment"
         return when (genre) {
             "News", "Sports", "Movies", "Kids", "Music", "Documentary", "Entertainment", "Religion", "Shopping", "Radio" -> genre
-            else -> if (c.isNotEmpty()) "Entertainment" else "Other"
+            else -> if (cat.norm.isNotEmpty()) "Entertainment" else "Other"
         }
     }
 }
