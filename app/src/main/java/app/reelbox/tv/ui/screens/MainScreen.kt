@@ -203,6 +203,13 @@ private fun NavRail(vm: AppViewModel) {
 
 private val HOME_GENRES = listOf("Action", "Comedy", "Anime", "Sci-Fi", "Thriller", "Horror", "Drama", "Crime", "Animation", "Documentary", "Romance", "Family")
 
+/**
+ * The rows built last time, per screen and profile. Working out the rows of a big library takes a Fire TV
+ * Stick many seconds; with this, coming back to Home / Movies / Series shows the last rows at once while
+ * fresh ones are worked out in the background.
+ */
+private val rowCache = java.util.concurrent.ConcurrentHashMap<String, List<Library.Row>>()
+
 @Composable
 fun HomeTab(vm: AppViewModel) {
     val lib = Graph.library
@@ -210,11 +217,13 @@ fun HomeTab(vm: AppViewModel) {
     val catalog by Graph.catalog.catalog.collectAsState()
     val state by Graph.store.state.collectAsState()
     val pdata = p?.let { state.profileData[it.id] }
-    var hero by remember { mutableStateOf<CatalogItem?>(null) }
+    val cacheKey = "home|${p?.id}"
+    var hero by remember { mutableStateOf(rowCache[cacheKey]?.firstOrNull()?.items?.firstOrNull()) }
 
-    val rows by produceState(emptyList<Library.Row>(), catalog, p, vm.trending, pdata) {
+    val rows by produceState(rowCache[cacheKey] ?: emptyList(), catalog, p, vm.trending, pdata) {
         while (true) {
             value = withContext(Dispatchers.Default) { buildHomeRows(vm) }
+            if (value.isNotEmpty()) rowCache[cacheKey] = value
             if (hero == null) hero = value.firstOrNull()?.items?.firstOrNull()
             delay(120_000) // refresh as metadata enriches in the background
         }
@@ -394,11 +403,13 @@ fun BrowseTab(vm: AppViewModel, kind: Kind) {
     val catalog by Graph.catalog.catalog.collectAsState()
     val state by Graph.store.state.collectAsState()
     val pdata = p?.let { state.profileData[it.id] }
-    var hero by remember(kind) { mutableStateOf<CatalogItem?>(null) }
+    val cacheKey = "$kind|${p?.id}"
+    var hero by remember(kind) { mutableStateOf(rowCache[cacheKey]?.firstOrNull()?.items?.firstOrNull()) }
 
-    val rows by produceState(emptyList<Library.Row>(), catalog, p, pdata, kind) {
+    val rows by produceState(rowCache[cacheKey] ?: emptyList(), catalog, p, pdata, kind) {
         while (true) {
             value = withContext(Dispatchers.Default) { buildBrowseRows(vm, kind) }
+            if (value.isNotEmpty()) rowCache[cacheKey] = value
             if (hero == null) hero = value.firstOrNull()?.items?.firstOrNull()
             delay(120_000) // ratings arrive in the background; re-rank every couple of minutes
         }
