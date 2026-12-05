@@ -28,10 +28,8 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
           cp app/build/outputs/apk/release/app-release.apk GoldTv.apk
-      - name: Fake playlist + local web server
-        run: |
-          mkdir -p www && python3 ci/make_playlist.py www/test.m3u
-          (cd www && nohup python3 -m http.server 8000 >/dev/null 2>&1 &)
+      - name: Fake playlist
+        run: mkdir -p www && python3 ci/make_playlist.py www/test.m3u
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -37,7 +37,7 @@ en = ["The Shawshank Redemption (1994)","The Godfather (1972)","The Dark Knight 
 ar = ["فيلم الممر","فيلم الفيل الأزرق","فيلم ولاد رزق","فيلم كيرة والجن","فيلم الجزيرة","فيلم تيتو","فيلم إبراهيم الأبيض","فيلم الكنز"]
 def mv(name, group, i):
     out.append(f'#EXTINF:-1 tvg-name="{name}" group-title="{group}",{name}')
-    out.append(f"http://10.0.2.2:8000/movie/u/p/{i}.mp4")
+    out.append(f"http://127.0.0.1:8000/movie/u/p/{i}.mp4")
 i = 0
 for rep in range(40):
     for n in ar:
@@ -52,6 +52,6 @@ for s in ["Breaking Bad","The Office","Game of Thrones","Stranger Things","South
     for e in range(1, 9):
         i += 1
         out.append(f'#EXTINF:-1 tvg-name="{s} S01 E{e:02d}" group-title="EN | SERIES",{s} S01 E{e:02d}')
-        out.append(f"http://10.0.2.2:8000/series/u/p/{i}.mkv")
+        out.append(f"http://127.0.0.1:8000/series/u/p/{i}.mkv")
 open(sys.argv[1], "w", encoding="utf-8").write("\n".join(out) + "\n")
 print(len(out) // 2, "entries")
