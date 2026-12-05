@@ -27,7 +27,8 @@ import app.reelbox.tv.ui.components.TvButton
 /** Settings → Backup: keeps a copy in Downloads so you can uninstall/reinstall GoldTv (refreshes the TV icon). */
 @Composable
 fun BackupSettings(vm: AppViewModel) {
-    val activity = LocalContext.current as? MainActivity
+    val ctx = LocalContext.current
+    val activity = ctx as? MainActivity
     val dim = Color.White.copy(alpha = 0.6f)
     var status by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth()) {
@@ -51,7 +52,7 @@ fun BackupSettings(vm: AppViewModel) {
                 status = if (activity?.hasStorage() == false) "Allow storage access first" else Graph.store.backupNow() ?: "Backed up to Downloads/${Backup.NAME}"
             })
             TvButton("Restore from backup", {
-                status = if (Backup.exists() && Graph.store.restoreBackup()) { vm.restored(); null } else "No usable backup found in Downloads"
+                status = if (Backup.exists(ctx) && Graph.store.restoreBackup()) { vm.restored(); null } else "No usable backup found in Downloads"
             })
         }
     }

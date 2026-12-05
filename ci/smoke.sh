@@ -16,6 +16,7 @@ sleep 1; curl -sI -m 5 http://127.0.0.1:8000/test.m3u | head -1
 adb reverse tcp:8000 tcp:8000
 adb logcat -c || true
 adb install -r GoldTv.apk
+adb shell pm grant app.goldtv.tv android.permission.READ_EXTERNAL_STORAGE; adb shell pm grant app.goldtv.tv android.permission.WRITE_EXTERNAL_STORAGE
 adb shell monkey -p app.goldtv.tv -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1
 sleep 10; shot setup
 adb forward tcp:8686 tcp:8686
@@ -55,10 +56,19 @@ key DPAD_UP DPAD_UP DPAD_UP DPAD_UP; sleep 1; shot live-up-wrap
 
 tab 6; sleep 5; shot guide
 tab 8; sleep 3; shot settings
+adb shell input keyevent DPAD_RIGHT; sleep 1
 # Settings -> profile: walk down to the Profiles card, press Edit, type in the name box, look around
 for i in $(seq 1 40); do adb shell input keyevent DPAD_DOWN; sleep 0.25; done; sleep 1; shot settings-down40
 for i in $(seq 1 12); do adb shell input keyevent DPAD_UP; sleep 0.25; done; sleep 1; shot settings-up12
 
+# Uninstall + reinstall (this is how the TV home icon gets refreshed): is the setup restored?
+adb shell am force-stop app.goldtv.tv; sleep 2
+adb shell uninstall app.goldtv.tv >/dev/null 2>&1 || adb uninstall app.goldtv.tv
+adb install -r GoldTv.apk
+adb shell pm grant app.goldtv.tv android.permission.READ_EXTERNAL_STORAGE; adb shell pm grant app.goldtv.tv android.permission.WRITE_EXTERNAL_STORAGE
+adb shell monkey -p app.goldtv.tv -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1
+sleep 12; shot reinstall-12s
+adb shell ls -la /sdcard/Download | tee shots/downloads.txt
 # Cold start: how long until the app is usable again?
 adb shell am force-stop app.goldtv.tv
 adb shell am start -W -n app.goldtv.tv/app.reelbox.tv.MainActivity | grep -E "TotalTime|WaitTime" | tee shots/coldstart.txt
