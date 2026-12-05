@@ -27,7 +27,7 @@ class UserStore(context: Context) {
     fun update(f: (AppState) -> AppState) {
         state.update(f)
         saveJob?.cancel()
-        saveJob = scope.launch { delay(400); saveNow() }
+        saveJob = scope.launch { delay(400); saveNow(); autoBackup() }
     }
 
     fun updateSettings(f: (AppSettings) -> AppSettings) = update { it.copy(settings = f(it.settings)) }
@@ -45,6 +45,17 @@ class UserStore(context: Context) {
             tmp.writeText(Net.json.encodeToString(AppState.serializer(), state.value))
             tmp.renameTo(file)
         }
+    }
+
+    private var lastBackup = 0L
+
+    /** Keeps the Downloads backup fresh (at most once a minute, plus right after the first playlist is added). */
+    private fun autoBackup() {
+        if (state.value.sources.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (lastBackup != 0L && now - lastBackup < 60_000) return
+        lastBackup = now
+        backupNow()
     }
 
     /** Writes the backup copy. Returns null on success, else a plain reason. */
