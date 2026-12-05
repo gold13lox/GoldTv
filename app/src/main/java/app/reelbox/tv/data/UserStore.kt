@@ -58,6 +58,12 @@ class UserStore(context: Context) {
         backupNow()
     }
 
+    /** Same as [backupNow] but off the main thread, after [delayMs] (launch and leaving the app must never wait for it). */
+    fun backupSoon(delayMs: Long = 0) {
+        scope.launch { if (delayMs > 0) delay(delayMs); runCatching { synchronized(backupLock) { backupNow() } } }
+    }
+    private val backupLock = Any()
+
     /** Writes the backup copy (settings plus the small profile photos). Returns null on success, else a plain reason. */
     fun backupNow(): String? {
         val st = state.value

@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
         val store = Graph.store
         if (store.state.value.sources.isEmpty()) {
             if (store.restoreBackup()) vm.restored()
-        } else store.backupNow()
+        } else store.backupSoon(20_000) // well after start-up, in the background
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -67,6 +67,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         Graph.store.saveNow()
-        if (hasStorage() && Graph.store.state.value.sources.isNotEmpty()) Graph.store.backupNow()
+        if (hasStorage() && Graph.store.state.value.sources.isNotEmpty()) Graph.store.backupSoon()
     }
 }
