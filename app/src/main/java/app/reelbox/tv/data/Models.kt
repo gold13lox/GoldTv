@@ -82,7 +82,12 @@ data class Catalog(
     val loadedAt: Long = 0,
 ) {
     @kotlinx.serialization.Transient
-    val byKey: Map<String, CatalogItem> = (live + movies + series).associateBy { it.key }
+    val byKey: Map<String, CatalogItem> = HashMap<String, CatalogItem>((live.size + movies.size + series.size) * 4 / 3 + 16).also { m ->
+        // Filled directly (no 100k-entry temporary list); a later duplicate key wins, as before.
+        for (i in live) m[i.key] = i
+        for (i in movies) m[i.key] = i
+        for (i in series) m[i.key] = i
+    }
     val isEmpty get() = live.isEmpty() && movies.isEmpty() && series.isEmpty()
 }
 

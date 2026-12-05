@@ -21,7 +21,6 @@ import androidx.compose.ui.input.key.type
 import androidx.media3.common.Player
 import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
-import app.reelbox.tv.data.GenreClassifier
 import app.reelbox.tv.player.LiveHandoff
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.Screen
@@ -37,11 +36,8 @@ internal const val NUMBER_TIMEOUT_MS = 1_500L   // typed channel number commits 
 internal const val LOGO_PX_W = 112              // decode logos at ~2x their on-screen size, never bigger
 internal const val LOGO_PX_H = 64
 
-internal const val GROUP_FAVORITES = "Favorites"
-internal const val GROUP_ALL = "All"
 /** List key of the "Show hidden channels" row (can't clash with channel keys). */
 internal const val HIDDEN_TOGGLE_KEY = "\u0000hidden-toggle"
-private const val PROVIDER_PREFIX = "› "
 
 /**
  * Live TV memory that must outlive the Live tab: the full-screen player replaces the whole main
@@ -108,178 +104,7 @@ internal fun rememberMinuteClock(): State<Long> = produceState(System.currentTim
 private val timeFormat: DateFormat by lazy { DateFormat.getTimeInstance(DateFormat.SHORT) }
 internal fun timeText(t: Long): String = timeFormat.format(Date(t))
 
-// ---------------- groups & numbers ----------------
-
-// ---- by country (TiviMate-style): "◉ Canada", with its sub-categories under it while selected ----
-private const val COUNTRY_PREFIX = "◉ "
-private const val SUB_PREFIX = "◦ "
-private const val SUB_SEP = " › "
-private const val SPORT_PREFIX = "· "
-
-internal fun countryGroup(country: String) = COUNTRY_PREFIX + country
-internal fun isCountryGroup(g: String) = g.startsWith(COUNTRY_PREFIX)
-internal fun countryOf(group: String): String? = when {
-    group.startsWith(COUNTRY_PREFIX) -> group.removePrefix(COUNTRY_PREFIX)
-    group.startsWith(SUB_PREFIX) -> group.removePrefix(SUB_PREFIX).substringBefore(SUB_SEP)
-    group.startsWith(SPORT_PREFIX) -> group.removePrefix(SPORT_PREFIX).substringBefore(SUB_SEP)
-    else -> null
-}
-
-/** True when the playlist's categories say which country channels are from. */
-internal fun hasCountries(channels: List<CatalogItem>): Boolean = Countries.countries(channels).size >= 2
-
-/** A section that opens into a further level ("Sports" → Hockey, Basketball…). */
-internal fun hasSportsLevel(g: String) = g.startsWith(SUB_PREFIX) && g.substringAfter(SUB_SEP) == "Sports"
-internal fun isSectionGroup(g: String) = g.startsWith(SUB_PREFIX)
-
-internal fun countryGroups(channels: List<CatalogItem>, expanded: String?, sportsOpen: Boolean = false): List<String> {
-    val out = ArrayList<String>()
-    out += GROUP_FAVORITES
-    out += GROUP_ALL
-    for (c in Countries.countries(channels)) {
-        out += countryGroup(c)
-        if (c == expanded) Countries.subs(channels, c).forEach { s ->
-            out += SUB_PREFIX + c + SUB_SEP + s
-            if (s == "Sports" && sportsOpen) {
-                Countries.sports(channels, c).forEach { sp -> out += SPORT_PREFIX + c + SUB_SEP + "Sports" + SUB_SEP + sp }
-            }
-        }
-    }
-    return out
-}
-
-private fun countryCounts(channels: List<CatalogItem>, favs: Set<String>, expanded: String?): Map<String, Int> {
-    val idx = Countries.index(channels)
-    val m = HashMap<String, Int>()
-    m[GROUP_ALL] = channels.size
-    m[GROUP_FAVORITES] = channels.count { it.key in favs }
-    for (c in channels) {
-        val p = idx[c.key] ?: continue
-        val g = countryGroup(p.country)
-        m[g] = (m[g] ?: 0) + 1
-        if (p.country == expanded && p.sport != null) {
-            val k = SPORT_PREFIX + p.country + SUB_SEP + "Sports" + SUB_SEP + p.sport
-            m[k] = (m[k] ?: 0) + 1
-        }
-        if (p.country == expanded && p.sub.isNotBlank()) {
-            val k = SUB_PREFIX + p.country + SUB_SEP + p.sub
-            m[k] = (m[k] ?: 0) + 1
-        }
-    }
-    return m
-}
-
-internal fun liveGroups(
-    channels: List<CatalogItem>, showProvider: Boolean, byCountry: Boolean = false, expanded: String? = null,
-    sportsOpen: Boolean = false,
-): List<String> {
-    if (byCountry && hasCountries(channels)) return countryGroups(channels, expanded, sportsOpen)
-    val auto = GenreClassifier.LIVE_GROUPS.filter { g -> channels.any { it.genres.firstOrNull() == g } }
-    val provider = if (showProvider) channels.flatMap { it.categories }.distinct().sorted() else emptyList()
-    return listOf(GROUP_FAVORITES, GROUP_ALL) + auto + provider.map { PROVIDER_PREFIX + it }
-}
-
-internal fun groupCounts(
-    channels: List<CatalogItem>, favs: Set<String>, showProvider: Boolean,
-    byCountry: Boolean = false, expanded: String? = null,
-): Map<String, Int> {
-    if (byCountry && hasCountries(channels)) return countryCounts(channels, favs, expanded)
-    // Plain get/put: HashMap.merge needs API 24 and minSdk is 22.
-    val m = HashMap<String, Int>()
-    m[GROUP_ALL] = channels.size
-    m[GROUP_FAVORITES] = channels.count { it.key in favs }
-    for (c in channels) {
-        c.genres.firstOrNull()?.let { m[it] = (m[it] ?: 0) + 1 }
-        if (showProvider) for (cat in c.categories.distinct()) {
-            val k = PROVIDER_PREFIX + cat
-            m[k] = (m[k] ?: 0) + 1
-        }
-    }
-    return m
-}
-
-internal fun groupLabel(g: String): String = when {
-    g == GROUP_FAVORITES -> "♥  Favorites"
-    g.startsWith(COUNTRY_PREFIX) -> g.removePrefix(COUNTRY_PREFIX).let { "${Countries.flag(it)}  $it" }
-    g.startsWith(SUB_PREFIX) -> "   " + g.substringAfter(SUB_SEP) + if (hasSportsLevel(g)) " ▸" else ""
-    g.startsWith(SPORT_PREFIX) -> "      " + g.substringAfterLast(SUB_SEP)
-    g.startsWith(PROVIDER_PREFIX) -> g.removePrefix(PROVIDER_PREFIX)
-    else -> g
-}
-
-/**
- * Channels of group [g]. [smart] (key → position, see [ChannelOrder.rankAll]) is given in the default
- * "provider" order: a country's sections are then grouped by network, English first; a whole country
- * lists its sections in section order (News, Sports, …), each in that smart order.
- */
-internal fun filterGroup(
-    channels: List<CatalogItem>, favs: Set<String>, g: String, smart: Map<String, Int> = emptyMap(),
-): List<CatalogItem> = when {
-    g == GROUP_FAVORITES -> channels.filter { it.key in favs }
-    g == GROUP_ALL -> channels
-    g.startsWith(PROVIDER_PREFIX) -> g.removePrefix(PROVIDER_PREFIX).let { c -> channels.filter { c in it.categories } }
-    g.startsWith(COUNTRY_PREFIX) -> {
-        val idx = Countries.index(channels)
-        val country = g.removePrefix(COUNTRY_PREFIX)
-        val list = channels.filter { idx[it.key]?.country == country }
-        if (smart.isEmpty()) list else {
-            val subOrder = HashMap<String, Int>()
-            Countries.subs(channels, country).forEachIndexed { i, s -> subOrder[s] = i }
-            list.sortedWith(
-                compareBy<CatalogItem>(
-                    { idx[it.key]?.sub?.let { s -> subOrder[s] } ?: Int.MAX_VALUE },
-                    { smart[it.key] ?: Int.MAX_VALUE },
-                ),
-            )
-        }
-    }
-    g.startsWith(SPORT_PREFIX) -> {
-        val idx = Countries.index(channels)
-        val country = g.removePrefix(SPORT_PREFIX).substringBefore(SUB_SEP)
-        val sp = g.substringAfterLast(SUB_SEP)
-        smartSorted(channels.filter { idx[it.key]?.let { p -> p.country == country && p.sport == sp } == true }, smart)
-    }
-    g.startsWith(SUB_PREFIX) -> {
-        val idx = Countries.index(channels)
-        val country = g.removePrefix(SUB_PREFIX).substringBefore(SUB_SEP)
-        val s = g.substringAfter(SUB_SEP)
-        smartSorted(channels.filter { idx[it.key]?.let { p -> p.country == country && p.sub == s } == true }, smart)
-    }
-    else -> channels.filter { it.genres.firstOrNull() == g }
-}
-
-private fun smartSorted(list: List<CatalogItem>, smart: Map<String, Int>): List<CatalogItem> =
-    if (smart.isEmpty()) list else list.sortedBy { smart[it.key] ?: Int.MAX_VALUE }
-
-/** Offline channels are left out of every group except Favorites. */
-internal fun applyHidden(list: List<CatalogItem>, g: String, hidden: Set<String>): List<CatalogItem> =
-    if (hidden.isEmpty() || g == GROUP_FAVORITES) list else list.filter { it.key !in hidden }
-
-/** Provider numbers when the playlist has them, otherwise 1..n in playlist order (like TiviMate). */
-internal fun channelNumbers(channels: List<CatalogItem>): Map<String, Int> {
-    val numbered = channels.any { it.number != null }
-    val m = HashMap<String, Int>(channels.size * 2)
-    channels.forEachIndexed { i, c ->
-        val n = if (numbered) c.number else i + 1
-        if (n != null) m[c.key] = n
-    }
-    return m
-}
-
-internal fun numbersToChannels(channels: List<CatalogItem>, numbers: Map<String, Int>): Map<Int, CatalogItem> {
-    val m = HashMap<Int, CatalogItem>(channels.size * 2)
-    for (c in channels) {
-        val n = numbers[c.key] ?: continue
-        if (!m.containsKey(n)) m[n] = c
-    }
-    return m
-}
-
-internal fun initialIndexFor(list: List<CatalogItem>, key: String?): Int {
-    if (key == null) return 0
-    val i = list.indexOfFirst { it.key == key }
-    return (i - 2).coerceAtLeast(0)
-}
+// Groups, counts and channel numbers live in LiveLists.kt (pure Kotlin, no Compose).
 
 private fun digitOf(code: Int): Int = when (code) {
     in AndroidKeyEvent.KEYCODE_0..AndroidKeyEvent.KEYCODE_9 -> code - AndroidKeyEvent.KEYCODE_0
@@ -351,7 +176,7 @@ internal class LiveController(private val vm: AppViewModel) {
     var expandedCountry by mutableStateOf(countryOf(LiveMemory.group))
 
     /** Sports opened into Hockey / Basketball / Soccer… inside the open country. */
-    var sportsOpen by mutableStateOf(LiveMemory.group.startsWith("· "))
+    var sportsOpen by mutableStateOf(isSportGroup(LiveMemory.group))
 
     /** OK on "Sports": show its sports underneath (and its channels), or fold them away again. */
     fun toggleSports(g: String) {

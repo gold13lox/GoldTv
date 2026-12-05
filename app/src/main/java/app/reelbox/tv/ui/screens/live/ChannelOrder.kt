@@ -1,5 +1,6 @@
 package app.reelbox.tv.ui.screens.live
 
+import app.reelbox.tv.data.Catalog
 import app.reelbox.tv.data.CatalogItem
 import java.util.regex.Pattern
 import java.text.Normalizer as JNormalizer
@@ -18,17 +19,32 @@ internal object ChannelOrder {
 
     // ------------------------------------------------------------------ text helpers
 
-    private val marksRe = Regex("\\p{Mn}+")
-    private val nonWordRe = Regex("[^a-z0-9+]+")
-
-    /** Lowercase, accent-free, punctuation → single spaces ("TSN 1 ᴴᴰ" → "tsn 1", "Télé-Québec" → "tele quebec"). */
+    /**
+     * Lowercase, accent-free, punctuation → single spaces ("TSN 1 ᴴᴰ" → "tsn 1", "Télé-Québec" → "tele quebec").
+     * A plain loop: this runs several times for every channel, and regex replaces were a large part of
+     * the time Live TV needed to sort a big playlist on a Fire TV Stick.
+     */
     fun norm(s: String): String {
         val low = s.lowercase()
+        var ascii = true
+        for (ch in low) if (ch.code >= 128) { ascii = false; break }
         // Most names are plain ASCII: skip the (slow) Unicode decomposition for those.
-        val plain = if (low.all { it.code < 128 }) low else JNormalizer.normalize(low, JNormalizer.Form.NFD).replace(marksRe, "")
-        return plain.replace(nonWordRe, " ").trim()
+        val plain = if (ascii) low else JNormalizer.normalize(low, JNormalizer.Form.NFD)
+        val sb = StringBuilder(plain.length)
+        var gap = false
+        for (ch in plain) {
+            if (ch in 'a'..'z' || ch in '0'..'9' || ch == '+') {
+                if (gap && sb.isNotEmpty()) sb.append(' ')
+                gap = false
+                sb.append(ch)
+            } else if (!ascii && Character.getType(ch) == Character.NON_SPACING_MARK.toInt()) {
+                // An accent left over from the decomposition: dropped, it doesn't split the word.
+            } else {
+                gap = true
+            }
+        }
+        return sb.toString()
     }
-
 
     // ------------------------------------------------------------------ junk / separators
 
@@ -61,17 +77,29 @@ internal object ChannelOrder {
     private fun hasDigit(s: String) = s.any { it in '0'..'9' }
 
     /** Separator or placeholder line rather than a real channel. Conservative: real names never match. */
-    fun isJunkName(raw: String): Boolean {
+    fun isJunkName(raw: String): Boolean = isJunkName(raw, norm(raw))
+
+    /** [isJunkName] when `norm(raw)` is already known as [n]. */
+    private fun isJunkName(raw: String, n: String): Boolean {
         val s = raw.trim()
         if (s.none { it.isLetterOrDigit() }) return true
         if (hasDecoRun(s)) return true
         // "** PLUTO **", "=*= ADULT =*=": 2+ decoration marks on both sides of all-caps text with no number.
         if (decoCount(s) >= 2 && decoCount(s.reversed()) >= 2 && s.none { it.isLowerCase() } && !hasDigit(s)) return true
-        val n = norm(s)
-        val words = n.split(' ').filter { it.isNotEmpty() && it != "+" }
-        if (words.isEmpty()) return true
         // "CANADA", "CA SPORTS", "ENGLISH CHANNELS", "USA ENTERTAINMENT", "CAT": label words only.
-        if (words.all { it in labelWords }) return true
+        var onlyLabels = true
+        var start = 0
+        while (start <= n.length) {
+            var end = n.indexOf(' ', start)
+            if (end < 0) end = n.length
+            if (end > start) {
+                val w = n.substring(start, end)
+                if (w != "+" && w !in labelWords) { onlyLabels = false; break }
+            }
+            start = end + 1
+        }
+        // No words at all, or label words only.
+        if (onlyLabels) return true
         // "ROGERS SUPER…" package labels (no number: real feeds carry one).
         if (n.startsWith("rogers super") && !hasDigit(n)) return true
         return false
@@ -290,10 +318,10 @@ internal object ChannelOrder {
     data class Rank(val lang: Int, val odd: Boolean, val prio: Int, val net: String, val sub: Int, val nat: String)
 
     fun rank(title: String, rawName: String?, categories: List<String>): Rank =
-        rankOf(title, rawName?.let { norm(it) }.orEmpty(), categoryLanguage(categories))
+        rankOf(title, norm(title), rawName?.let { norm(it) }.orEmpty(), categoryLanguage(categories))
 
-    private fun rankOf(title: String, rawNorm: String, catLang: Int): Rank {
-        val n = norm(title)
+    /** [n] = `norm(title)`, [rawNorm] = `norm` of the provider's raw name ("" if none). */
+    private fun rankOf(title: String, n: String, rawNorm: String, catLang: Int): Rank {
         val lang = languageOf(title, n, rawNorm, catLang)
         val odd = isOdd(n)
         var prio = UNKNOWN
@@ -342,17 +370,54 @@ internal object ChannelOrder {
     }
 
     /** Smart position of every channel (key → index). Equal ranks keep the provider's order. */
-    fun rankAll(channels: List<CatalogItem>): Map<String, Int> {
+    fun rankAll(channels: List<CatalogItem>): Map<String, Int> = analyse(channels).smart
+
+    /** Result of one pass over a playlist's channels: which entries are junk, and the smart order. */
+    class Analysis(val junk: Set<String>, val smart: Map<String, Int>)
+
+    /**
+     * Junk detection and smart ranking for every channel in ONE pass: each name is normalised once and
+     * shared by both. Runs in the background once per playlist; the result is kept on disk (see [LiveIndexStore]).
+     */
+    fun analyse(channels: List<CatalogItem>): Analysis {
+        val junk = HashSet<String>()
         // Thousands of channels share a handful of provider folders: work out each folder's language once.
         val folderLang = HashMap<List<String>, Int>()
-        val ranks = channels.map { c ->
+        val ranks = arrayOfNulls<Rank>(channels.size)
+        for (i in channels.indices) {
+            val c = channels[i]
+            val raw = c.variants.firstOrNull()?.rawName
+            val n = norm(c.title)
+            val rawNorm = when {
+                raw == null -> ""
+                raw == c.title -> n
+                else -> norm(raw)
+            }
+            val isJunk = runCatching {
+                (c.variants.isNotEmpty() && c.variants.all { it.url.isBlank() || !it.url.contains("://") }) ||
+                    isJunkName(c.title, n) || (raw != null && raw != c.title && isJunkName(raw, rawNorm))
+            }.getOrDefault(false)
+            if (isJunk) junk += c.key
             val catLang = folderLang.getOrPut(c.categories) { categoryLanguage(c.categories) }
-            c to rankOf(c.title, c.variants.firstOrNull()?.rawName?.let { norm(it) }.orEmpty(), catLang)
+            ranks[i] = runCatching { rankOf(c.title, n, rawNorm, catLang) }.getOrNull()
         }
-        val sorted = ranks.sortedWith { a, b -> rankOrder.compare(a.second, b.second) }
-        val out = HashMap<String, Int>(channels.size * 2)
-        sorted.forEachIndexed { i, (c, _) -> if (!out.containsKey(c.key)) out[c.key] = i }
-        return out
+        // Sort positions, not pairs; a stable sort keeps the provider's order between equal ranks.
+        val order = (0 until channels.size).sortedWith { a, b ->
+            val ra = ranks[a]
+            val rb = ranks[b]
+            when {
+                ra == null && rb == null -> 0
+                ra == null -> 1
+                rb == null -> -1
+                else -> rankOrder.compare(ra, rb)
+            }
+        }
+        val smart = HashMap<String, Int>(channels.size * 2)
+        order.forEachIndexed { pos, i ->
+            val key = channels[i].key
+            if (!smart.containsKey(key)) smart[key] = pos
+        }
+        return Analysis(junk, smart)
     }
 }
 
@@ -369,6 +434,10 @@ internal class LivePrep(
     /** key → smart position; empty unless the order is "provider". */
     val smart: Map<String, Int>,
     val hasCountries: Boolean,
+    /** Ready-made group lists and counts for [channels]; kept here so they live as long as this prep. */
+    val lists: LiveLists? = null,
+    /** The unfiltered list this was built from. */
+    private val base: List<CatalogItem>? = null,
 ) {
     fun matches(source: Any?, profile: Any?, order: String): Boolean =
         this.source === source && this.profile == profile && this.order == order
@@ -382,19 +451,37 @@ internal class LivePrep(
 
         fun cached(source: Any?, profile: Any?, order: String): LivePrep? = last?.takeIf { it.matches(source, profile, order) }
 
-        /** [base] = the profile's live channels of catalog [source]. Runs in the background. */
+        /** Ready-made groups of the last prepared list (see [LiveLists.of]). */
+        fun lastLists(): LiveLists? = last?.lists
+
+        /**
+         * [base] = the profile's live channels of catalog [source]. Runs in the background.
+         *
+         * The slow part (which entries are junk, each channel's country / type / sport, the smart network
+         * order) comes from the playlist's [LiveIndex]: worked out once per playlist and kept on disk, so
+         * this only filters, sorts and builds the group lists.
+         */
         fun build(base: List<CatalogItem>, order: String, source: Any?, profile: Any?): LivePrep {
-            val clean = base.filterNot { runCatching { ChannelOrder.isJunk(it) }.getOrDefault(false) }
-                .let { if (it.isEmpty()) base else it }
-            val list = when (order) {
-                "number" -> clean.sortedWith(compareBy<CatalogItem> { it.number ?: Int.MAX_VALUE })
-                "az" -> clean.sortedBy { it.title.lowercase() }
-                else -> clean
+            synchronized(buildLock) {
+                // Start-up prepares the list ahead of time; a Live tab opened meanwhile waits here and reuses it.
+                cached(source, profile, order)?.takeIf { it.base === base }?.let { return it }
+                val index = LiveIndexStore.get((source as? Catalog)?.live?.takeIf { it.isNotEmpty() } ?: base)
+                val clean = base.filterNot { it.key in index.junk }.let { if (it.isEmpty()) base else it }
+                val list = when (order) {
+                    "number" -> clean.sortedWith(compareBy<CatalogItem> { it.number ?: Int.MAX_VALUE })
+                    "az" -> {
+                        // Lower-case each title once, not on every comparison.
+                        val keyed = clean.map { it.title.lowercase() to it }
+                        keyed.sortedBy { it.first }.map { it.second }
+                    }
+                    else -> clean
+                }
+                val smart = if (order == "number" || order == "az") emptyMap() else index.smart
+                val lists = LiveLists.build(list, index.places, smart)
+                return LivePrep(source, profile, order, list, smart, lists.hasCountries, lists, base).also { last = it }
             }
-            val smart = if (order == "number" || order == "az") emptyMap()
-            else runCatching { ChannelOrder.rankAll(list) }.getOrDefault(emptyMap())
-            return LivePrep(source, profile, order, list, smart, runCatching { hasCountries(list) }.getOrDefault(false))
-                .also { last = it }
         }
+
+        private val buildLock = Any()
     }
 }

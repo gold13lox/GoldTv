@@ -121,7 +121,12 @@ class Library(
 
     fun movies(p: Profile?) = catalog.movies.filter { allowed(it, p) }
     fun series(p: Profile?) = catalog.series.filter { allowed(it, p) }
-    fun live(p: Profile?) = catalog.live.filter { allowed(it, p) }
+    /** Live channels [p] may see. Without restrictions this is the catalog's own list (no 10k+ copy on the main thread). */
+    fun live(p: Profile?): List<CatalogItem> {
+        val all = catalog.live
+        if (p == null || (!p.isKid && !p.hideAdult && p.blockedGenres.isEmpty())) return all
+        return all.filter { allowed(it, p) }
+    }
 
     // ---- search ----
 

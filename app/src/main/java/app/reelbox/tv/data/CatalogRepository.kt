@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -18,7 +19,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromStream
-import kotlinx.serialization.json.encodeToStream
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -60,9 +60,13 @@ class CatalogRepository(private val context: Context) {
 
     private fun sourceId(src: SourceConfig) = "${src.type}|${src.url}|${src.username}|${src.password}"
 
-    // Same file name as before, so caches written by older versions keep working.
-    private fun cacheFile(src: SourceConfig) =
-        File(context.filesDir, "catalog_${(src.url + src.username).hashCode().toUInt()}.json")
+    private fun cacheStem(src: SourceConfig) = "catalog_${(src.url + src.username).hashCode().toUInt()}"
+
+    /** Compact binary cache (see [CatalogCache]): opens several times faster than the old JSON file. */
+    private fun cacheFile(src: SourceConfig) = File(context.filesDir, cacheStem(src) + ".bin")
+
+    /** Cache written by versions up to 0.1.134; read once, then replaced by [cacheFile]. */
+    private fun legacyCacheFile(src: SourceConfig) = File(context.filesDir, cacheStem(src) + ".json")
 
     suspend fun load(src: SourceConfig, settings: AppSettings, force: Boolean = false) {
         withContext(Dispatchers.IO) { loadImpl(src, settings, force) }
@@ -84,13 +88,15 @@ class CatalogRepository(private val context: Context) {
         if (!force) {
             if (loadedFor != id) openLock.withLock {
                 val file = cacheFile(src)
-                if (loadedFor != id && file.exists()) {
+                val legacy = legacyCacheFile(src)
+                if (loadedFor != id && (file.exists() || legacy.exists())) {
                     state.value = LoadState.Loading("Opening library…")
-                    val cached = readCache(file)
+                    val modified = if (file.exists()) file.lastModified() else legacy.lastModified()
+                    val cached = readCache(src)
                     if (cached != null && !cached.isEmpty) {
                         catalog.value = cached
                         loadedFor = id
-                        fetchedAt = cached.loadedAt.takeIf { it > 0 } ?: file.lastModified()
+                        fetchedAt = cached.loadedAt.takeIf { it > 0 } ?: modified
                     }
                 }
             }
@@ -110,6 +116,9 @@ class CatalogRepository(private val context: Context) {
     private fun refreshInBackground(src: SourceConfig, settings: AppSettings) {
         if (backgroundJob?.isActive == true) return
         backgroundJob = scope.launch {
+            // Let the app start first: downloading and re-sorting a 100k-entry playlist right at launch
+            // fights the first screens for CPU and memory on a Fire TV Stick.
+            delay(BACKGROUND_REFRESH_DELAY_MS)
             refreshing.value = true
             try {
                 fetchLock.withLock { fetch(src, settings, foreground = false) }
@@ -149,7 +158,7 @@ class CatalogRepository(private val context: Context) {
             loadedFor = id
             fetchedAt = built.loadedAt
             state.value = LoadState.Ready
-            withContext(Dispatchers.IO) { runCatching { writeCache(cacheFile(src), built) } }
+            withContext(Dispatchers.IO) { runCatching { DiskIo.lowPriority(!foreground) { writeCache(src, built) } } }
             if (!foreground && !unchanged) notifyRefreshed(src, built)
         } catch (c: CancellationException) {
             throw c
@@ -170,8 +179,22 @@ class CatalogRepository(private val context: Context) {
         }
     }
 
+    /**
+     * The cached catalog of [src]: the binary cache, or (once, after updating from 0.1.134 or older)
+     * the old JSON cache, which is then rewritten in the binary format in the background.
+     */
+    private fun readCache(src: SourceConfig): Catalog? {
+        val file = cacheFile(src)
+        CatalogCache.read(file)?.let { return it }
+        val legacy = legacyCacheFile(src)
+        if (!legacy.exists()) return null
+        val old = readLegacyCache(legacy) ?: return null
+        scope.launch { runCatching { DiskIo.lowPriority { writeCache(src, old) } } }
+        return old
+    }
+
     @OptIn(ExperimentalSerializationApi::class)
-    private fun readCache(file: File): Catalog? = try {
+    private fun readLegacyCache(file: File): Catalog? = try {
         // Decoded straight from the file: no 50 MB String copy of the JSON in memory.
         BufferedInputStream(FileInputStream(file), 1 shl 16).use { Net.json.decodeFromStream(Catalog.serializer(), it) }
     } catch (t: Throwable) {
@@ -180,10 +203,22 @@ class CatalogRepository(private val context: Context) {
         null
     }
 
-    @OptIn(ExperimentalSerializationApi::class)
-    private fun writeCache(file: File, c: Catalog) {
-        DiskIo.writeAtomic(file) { out -> Net.json.encodeToStream(Catalog.serializer(), c, out) }
+    /** One writer at a time: both writers go through the same "<file>.tmp". */
+    private val cacheWriteLock = Any()
+
+    private fun writeCache(src: SourceConfig, c: Catalog) {
+        synchronized(cacheWriteLock) {
+            val file = cacheFile(src)
+            // Never replace a newer download with the older catalog a migration still holds.
+            if (file.exists() && c.loadedAt in 1 until newestWritten) return
+            CatalogCache.write(file, c)
+            if (c.loadedAt > newestWritten) newestWritten = c.loadedAt
+            legacyCacheFile(src).delete()
+        }
     }
+
+    /** [Catalog.loadedAt] of the newest catalog written to disk in this session; guarded by [cacheWriteLock]. */
+    private var newestWritten = 0L
 
     /** Pre-merge record straight from the provider. */
     private data class Raw(
@@ -428,5 +463,6 @@ class CatalogRepository(private val context: Context) {
 
     private companion object {
         const val MAX_AGE_MS = 12 * 3600_000L
+        const val BACKGROUND_REFRESH_DELAY_MS = 20_000L
     }
 }
