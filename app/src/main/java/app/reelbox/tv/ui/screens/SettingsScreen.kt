@@ -214,6 +214,11 @@ fun SettingsTab(vm: AppViewModel) {
                 "Library: ${c.live.size} channels, ${c.movies.size} movies, ${c.series.size} series · " +
                     "memory in use ${used} of ${rt.maxMemory() / (1024 * 1024)} MB · details saved for ${Graph.meta.size} titles (limit ${Graph.meta.limit})",
                 Modifier.padding(bottom = 6.dp), color = GoldTokens.TextDim, fontSize = 13.sp,
+            )            val src = state.sources.getOrNull(state.activeSource)
+            val note = Graph.catalog.vodNote.collectAsState().value
+            Text(
+                "Playlist type: ${src?.type ?: "none"}" + (note?.let { " · $it" } ?: ""),
+                Modifier.padding(bottom = 6.dp), color = GoldTokens.TextDim, fontSize = 13.sp,
             )
         }
         Text(

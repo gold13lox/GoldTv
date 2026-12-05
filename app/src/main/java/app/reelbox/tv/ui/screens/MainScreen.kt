@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -121,8 +123,17 @@ fun MainScreen(vm: AppViewModel) {
 @Composable
 private fun NavRail(vm: AppViewModel) {
     val accent = MaterialTheme.colorScheme.primary
+    val initial = remember { FocusRequester() }
+    // In Live TV the menu folds down to a slim strip while you are in the channels (more room for them),
+    // and opens again when you move left onto it.
+    var railFocused by remember { mutableStateOf(true) }
+    val slim = vm.tab == Tab.LIVE && !railFocused
     Column(
-        Modifier.width(148.dp).fillMaxHeight()
+        Modifier.width(if (slim) 46.dp else 148.dp).fillMaxHeight()
+            .onFocusChanged { railFocused = it.hasFocus }
+            // Coming back to the menu always lands on the tab you are in (not on whichever item is nearest).
+            .focusProperties { enter = { initial } }
+            .focusGroup()
             .background(GoldTokens.Panel.copy(alpha = 0.92f))
             // Hairline on the right edge, TiviMate-style, instead of a hard colour change.
             .drawBehind { drawRect(GoldTokens.Line, topLeft = Offset(size.width - 1.dp.toPx(), 0f), size = Size(1.dp.toPx(), size.height)) }
@@ -137,7 +148,7 @@ private fun NavRail(vm: AppViewModel) {
             ) {
                 Text("G", color = GoldTokens.Ink, fontSize = 13.sp, fontWeight = FontWeight.Black)
             }
-            Text(
+            if (!slim) Text(
                 "GoldTv", Modifier.padding(start = 7.dp),
                 style = MaterialTheme.typography.titleSmall.copy(
                     brush = GoldTokens.goldBrush, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.3).sp,
@@ -152,15 +163,15 @@ private fun NavRail(vm: AppViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 app.reelbox.tv.ui.components.ProfileAvatar(p, size = 24.dp, corner = 6.dp, letterSize = 12.sp)
-                Text(
+                if (!slim) Text(
                     p?.name ?: "", Modifier.padding(start = 8.dp), color = if (focused) GoldTokens.TextHi else GoldTokens.TextDim,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
         VSpace(6.dp)
-        val initial = remember { FocusRequester() }
-        Tab.entries.forEach { t ->
+        // The TV guide is part of Live TV now (what's on now and coming up shows for every channel).
+        Tab.entries.filter { it != Tab.GUIDE }.forEach { t ->
             val selected = vm.tab == t
             Focusable(
                 onClick = { vm.tab = t },
@@ -186,7 +197,7 @@ private fun NavRail(vm: AppViewModel) {
                             .background(if (selected) accent else Color.Transparent, RoundedCornerShape(2.dp)),
                     )
                     Text(
-                        t.label, Modifier.padding(start = 9.dp),
+                        if (slim) t.label.take(1) else t.label, Modifier.padding(start = if (slim) 5.dp else 9.dp),
                         color = if (focused || selected) GoldTokens.TextHi else GoldTokens.TextDim,
                         fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Normal,
                         style = MaterialTheme.typography.bodyMedium, maxLines = 1,
@@ -194,7 +205,7 @@ private fun NavRail(vm: AppViewModel) {
                 }
             }
         }
-        app.reelbox.tv.ui.components.VpnBadge(Modifier.padding(start = 6.dp, top = 10.dp))
+        if (!slim) app.reelbox.tv.ui.components.VpnBadge(Modifier.padding(start = 6.dp, top = 10.dp))
         LaunchedEffect(Unit) { runCatching { initial.requestFocus() } }
     }
 }
@@ -456,7 +467,21 @@ fun BrowseTab(vm: AppViewModel, kind: Kind) {
         Backdrop(hero?.let { lib.backdrop(it) })
         Column(Modifier.fillMaxSize()) {
             Hero(hero, Modifier.height(HERO_HEIGHT).fillMaxWidth())
-            if (rows.isEmpty()) Centered("Picking the good stuff…")
+            val noneInPlaylist = (if (kind == Kind.MOVIE) catalog.movies else catalog.series).isEmpty()
+            val refreshing by Graph.catalog.refreshing.collectAsState()
+            if (rows.isEmpty() && noneInPlaylist) {
+                // Say what is really going on instead of a "loading" message that never ends.
+                Column(Modifier.fillMaxWidth().padding(top = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val what = if (kind == Kind.MOVIE) "movies" else "series"
+                    Text(
+                        if (refreshing) "Loading $what from your provider… this can take a few minutes for a big library."
+                        else "Your provider sent no $what the last time the playlist was loaded.",
+                        color = GoldTokens.TextDim,
+                    )
+                    VSpace(12.dp)
+                    if (!refreshing) TvButton("Load them again", { vm.refresh(true); vm.say("Reloading your playlist…") }, primary = true)
+                }
+            } else if (rows.isEmpty()) Centered("Picking the good stuff…")
             else CompactRows(
                 vm, rows, onFocused = { hero = it }, modifier = Modifier.weight(1f),
                 header = {

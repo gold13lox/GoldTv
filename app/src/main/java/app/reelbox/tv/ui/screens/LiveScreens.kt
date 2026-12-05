@@ -270,37 +270,40 @@ fun LiveTab(vm: AppViewModel) {
                 onSearch = { vm.tab = Tab.SEARCH },
             )
             Spacer(Modifier.width(8.dp))
-            ChannelsPane(
-                ctrl, group, shown, numbers, favs, guide, clock, listState,
-                Modifier.weight(1f).fillMaxHeight().panelSlide(),
-                dead = dead, offlineInGroup = offlineInGroup,
-                okFullScreen = okFullScreen,
-                emptyText = when {
-                    channels.isEmpty() && !sortReady -> "Loading channels…"
-                    channels.isEmpty() -> "This playlist has no live channels.\nCheck it under Settings → Playlists."
-                    group == GROUP_FAVORITES -> "No favourite channels yet.\nHold OK on any channel, then choose \"Add to favorites\"."
-                    group == GROUP_RECENT -> "Channels you watch show up here."
-                    else -> "No channels in this group.\nPress Left and pick another group."
-                },
-                onToggleHidden = {
-                    val showing = !ctrl.showHidden
-                    ctrl.showHidden = showing
-                    // Land on something sensible: the first offline channel when showing them, the last
-                    // working channel when hiding them again (the toggle row itself jumps around).
-                    ctrl.pendingFocus = if (showing) all.firstOrNull { it.key in dead }?.key
-                    else (all.firstOrNull { it.key == LiveMemory.focusKey && it.key !in dead } ?: all.lastOrNull { it.key !in dead })?.key
-                },
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.width(270.dp).fillMaxHeight()) {
-                LivePreviewPane(
-                    ctrl, vm, clock, guide, numbers,
-                    isListScrolling = { listState.isScrollInProgress },
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
-                if (state.multiView.isNotEmpty()) {
-                    TvButton("⊞  Multi-view (${state.multiView.size})", { vm.push(Screen.MultiView) }, Modifier.padding(vertical = 10.dp))
+            // TiviMate-style: the picture and what's on (now + coming up) across the top, compact channel rows below.
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Row(Modifier.fillMaxWidth().height(178.dp)) {
+                    LivePreviewPane(
+                        ctrl, vm, clock, guide, numbers,
+                        isListScrolling = { listState.isScrollInProgress },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                    if (state.multiView.isNotEmpty()) {
+                        TvButton("⊞  Multi-view (${state.multiView.size})", { vm.push(Screen.MultiView) }, Modifier.padding(start = 10.dp))
+                    }
                 }
+                Spacer(Modifier.height(8.dp))
+                ChannelsPane(
+                    ctrl, group, shown, numbers, favs, guide, clock, listState,
+                    Modifier.weight(1f).fillMaxWidth().panelSlide(),
+                    dead = dead, offlineInGroup = offlineInGroup,
+                    okFullScreen = okFullScreen,
+                    emptyText = when {
+                        channels.isEmpty() && !sortReady -> "Loading channels…"
+                        channels.isEmpty() -> "This playlist has no live channels.\nCheck it under Settings → Playlists."
+                        group == GROUP_FAVORITES -> "No favourite channels yet.\nHold OK on any channel, then choose \"Add to favorites\"."
+                        group == GROUP_RECENT -> "Channels you watch show up here."
+                        else -> "No channels in this group.\nPress Left and pick another group."
+                    },
+                    onToggleHidden = {
+                        val showing = !ctrl.showHidden
+                        ctrl.showHidden = showing
+                        // Land on something sensible: the first offline channel when showing them, the last
+                        // working channel when hiding them again (the toggle row itself jumps around).
+                        ctrl.pendingFocus = if (showing) all.firstOrNull { it.key in dead }?.key
+                        else (all.firstOrNull { it.key == LiveMemory.focusKey && it.key !in dead } ?: all.lastOrNull { it.key !in dead })?.key
+                    },
+                )
             }
         }
         NumberEntry(ctrl)

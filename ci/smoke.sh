@@ -8,7 +8,7 @@ mkdir -p shots
 N=0
 shot() { N=$((N+1)); adb exec-out screencap -p > "shots/$(printf %02d $N)-$1.png"; echo "shot $N $1"; }
 key() { for k in "$@"; do adb shell input keyevent "$k"; sleep 0.6; done; }
-# Go to a tab of the left menu by position (Home=1 … Live TV=5, TV Guide=6, Settings=8).
+# Go to a tab of the left menu by position (Home=1 … Live TV=5, Recordings=6, Settings=7).
 tab() { key DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT; for i in 1 2 3 4 5 6 7 8 9 10; do key DPAD_UP; done; for i in $(seq 1 "$1"); do key DPAD_DOWN; done; key DPAD_CENTER; }
 
 (cd www && setsid nohup python3 -m http.server 8000 </dev/null >/dev/null 2>&1 &)
@@ -54,8 +54,8 @@ key BACK; sleep 1; shot live-back-1s
 sleep 3; shot live-back-4s
 key DPAD_UP DPAD_UP DPAD_UP DPAD_UP; sleep 1; shot live-up-wrap
 
-tab 6; sleep 5; shot guide
-tab 8; sleep 3; shot settings
+tab 6; sleep 3; shot recordings
+tab 7; sleep 3; shot settings
 adb shell input keyevent DPAD_RIGHT; sleep 1
 # Settings -> profile: walk down to the Profiles card, press Edit, type in the name box, look around
 for i in $(seq 1 40); do adb shell input keyevent DPAD_DOWN; sleep 0.25; done; sleep 1; shot settings-down40

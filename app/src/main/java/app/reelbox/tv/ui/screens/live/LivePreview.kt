@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -267,13 +268,8 @@ internal fun LivePreviewPane(
         }
     }
 
-    Column(modifier) {
-        // Clock, top right (TiviMate shows it there too).
-        Text(
-            timeText(clock.value), Modifier.fillMaxWidth().padding(bottom = 6.dp, end = 2.dp),
-            color = GoldTokens.TextHi.copy(alpha = 0.85f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.End, style = TabularNumbers,
-        )
+    Row(modifier) {
+      Box(Modifier.width(PREVIEW_WIDTH)) {
         // The picture sits in a soft rounded frame, like a small screen on a dark wall. (The video surface
         // itself can't be clipped cheaply, so the frame does the rounding.)
         Box(
@@ -315,9 +311,15 @@ internal fun LivePreviewPane(
                 }
             }
         }
+      }
+      Column(Modifier.weight(1f).fillMaxHeight().padding(start = 14.dp)) {
         ProgrammeDetails(focused, clock, guide, numbers)
+      }
     }
 }
+
+/** Width of the picture at the top of Live TV (16:9, so about 170dp high). */
+internal val PREVIEW_WIDTH = 296.dp
 
 @Composable
 private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<String, List<Programme>>, numbers: Map<String, Int>) {
@@ -327,55 +329,69 @@ private fun ProgrammeDetails(ch: CatalogItem?, clock: State<Long>, guide: Map<St
     val (cur, next) = remember(ch?.key, guide, now) {
         if (ch == null) Pair<Programme?, Programme?>(null, null) else Graph.epg.nowAndNext(ch.key, now)
     }
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        if (ch == null) {
-            Text("Move to a channel to preview it.", color = GoldTokens.TextFaint, fontSize = 13.sp)
-            return@Column
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ChannelLogo(ch.poster, Modifier.width(56.dp).height(32.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    listOfNotNull(numbers[ch.key]?.toString(), ch.title).joinToString("  "),
-                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = GoldTokens.TextHi,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    QualityBadge(ch.bestQuality)
-                    if (Catchup.supported(ch)) {
-                        CatchupBadge()
-                        Text("${ch.archiveDays}d", fontSize = 11.sp, color = Color(0xFF6AE08A))
+    // What's on later on this channel (the TV guide, folded into Live TV).
+    val upcoming = remember(ch?.key, guide, now / 300_000L) {
+        if (ch == null) emptyList() else Graph.epg.programmesBetween(ch.key, now, now + 12 * 3_600_000L).filter { it.start > now }.take(5)
+    }
+    Row(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1.15f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (ch == null) {
+                Text("Move to a channel to see what's on. OK = preview, OK again = full screen.", color = GoldTokens.TextFaint, fontSize = 13.sp)
+                return@Column
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ChannelLogo(ch.poster, Modifier.width(48.dp).height(28.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        listOfNotNull(numbers[ch.key]?.toString(), ch.title).joinToString("  "),
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = GoldTokens.TextHi,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        QualityBadge(ch.bestQuality)
+                        if (Catchup.supported(ch)) {
+                            CatchupBadge()
+                            Text("${ch.archiveDays}d", fontSize = 11.sp, color = Color(0xFF6AE08A))
+                        }
+                        if (ch.key in dead) OfflineTag()
+                        if (ch.variants.size > 1) Text("${ch.variants.size} sources", fontSize = 11.sp, color = GoldTokens.TextFaint)
                     }
-                    if (ch.key in dead) OfflineTag()
-                    if (ch.variants.size > 1) Text("${ch.variants.size} sources", fontSize = 11.sp, color = GoldTokens.TextFaint)
                 }
             }
-        }
-        Spacer(Modifier.height(4.dp))
-        if (cur != null) {
-            Text(
-                cur.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp,
-                color = GoldTokens.TextHi, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
-            val left = ((cur.stop - now) / 60_000L).coerceAtLeast(0L)
-            Text(
-                "${timeText(cur.start)} – ${timeText(cur.stop)}  ·  $left min left",
-                color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1, style = TabularNumbers,
-            )
-            ProgressLine(cur, clock, Modifier.padding(vertical = 3.dp).fillMaxWidth().height(3.dp).clip(GoldTokens.Pill))
-            val desc = cur.desc
-            if (!desc.isNullOrBlank()) {
-                Text(desc, color = GoldTokens.TextDim, fontSize = 12.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(2.dp))
+            if (cur != null) {
+                Text(
+                    cur.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp,
+                    color = GoldTokens.TextHi, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                val left = ((cur.stop - now) / 60_000L).coerceAtLeast(0L)
+                Text(
+                    "${timeText(cur.start)} – ${timeText(cur.stop)}  ·  $left min left",
+                    color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1, style = TabularNumbers,
+                )
+                ProgressLine(cur, clock, Modifier.padding(vertical = 3.dp).fillMaxWidth().height(3.dp).clip(GoldTokens.Pill))
+                val desc = cur.desc
+                if (!desc.isNullOrBlank()) {
+                    Text(desc, color = GoldTokens.TextDim, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            } else {
+                Text("No programme information for this channel", color = GoldTokens.TextFaint, fontSize = 13.sp)
             }
-        } else {
-            Text("No programme information", color = GoldTokens.TextFaint, fontSize = 13.sp)
         }
-        if (next != null) {
-            Text(
-                "Next  ${timeText(next.start)}  ${next.title}", color = GoldTokens.TextDim,
-                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp),
-            )
+        Column(Modifier.weight(1f).padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row {
+                Text("COMING UP", Modifier.weight(1f), color = GoldTokens.TextFaint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                Text(timeText(now), color = GoldTokens.TextHi.copy(alpha = 0.85f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, style = TabularNumbers)
+            }
+            val list = if (upcoming.isNotEmpty()) upcoming else listOfNotNull(next)
+            if (ch != null && list.isEmpty()) Text("Nothing listed", color = GoldTokens.TextFaint, fontSize = 12.sp)
+            list.forEach { pr ->
+                Row {
+                    Text(timeText(pr.start), Modifier.width(58.dp), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1, style = TabularNumbers)
+                    Text(pr.title, Modifier.weight(1f), color = GoldTokens.TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 }

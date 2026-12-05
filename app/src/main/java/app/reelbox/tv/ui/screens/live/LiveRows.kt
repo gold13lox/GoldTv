@@ -48,7 +48,7 @@ import app.reelbox.tv.ui.components.Focusable
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 
-internal val CHANNEL_ROW_HEIGHT = 64.dp
+internal val CHANNEL_ROW_HEIGHT = 40.dp
 private val Dim = GoldTokens.TextDim
 private val Faint = GoldTokens.TextFaint
 private val ProgressTrack = Color(0x26FFE9C2)
@@ -173,35 +173,36 @@ internal fun ChannelRow(
                 fontWeight = if (previewing) FontWeight.Bold else FontWeight.Medium, maxLines = 1,
             )
             Spacer(Modifier.width(8.dp))
-            ChannelLogo(ch.poster, Modifier.width(42.dp).height(26.dp))
+            ChannelLogo(ch.poster, Modifier.width(34.dp).height(21.dp))
             Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        ch.title, Modifier.weight(1f).marqueeWhen(focused), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        color = GoldTokens.TextHi, maxLines = 1, overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    )
-                    if (offline) OfflineTag(Modifier.padding(start = 4.dp))
-                    if (catchup) CatchupBadge(Modifier.padding(start = 4.dp))
-                    if (fav) Text(" ♥", color = accent, fontSize = 11.sp)
-                }
-                val (cur, next) = slot
+            // One compact line per channel: name | what's on now (with progress) | what's next.
+            Row(Modifier.weight(0.9f), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    ch.title, Modifier.weight(1f).marqueeWhen(focused), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    color = GoldTokens.TextHi, maxLines = 1, overflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis,
+                )
+                if (offline) OfflineTag(Modifier.padding(start = 4.dp))
+                if (catchup) CatchupBadge(Modifier.padding(start = 4.dp))
+                if (fav) Text(" ♥", color = accent, fontSize = 11.sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            val (cur, next) = slot
+            Column(Modifier.weight(1.1f)) {
                 if (cur != null) {
                     Text(
-                        "${timeText(cur.start)}  ${cur.title}", fontSize = 12.sp, color = GoldTokens.TextHi.copy(alpha = 0.78f),
+                        cur.title, fontSize = 12.sp, color = GoldTokens.TextHi.copy(alpha = 0.8f),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    ProgressLine(cur, clock, Modifier.padding(vertical = 2.dp).fillMaxWidth().height(2.dp))
+                    ProgressLine(cur, clock, Modifier.padding(top = 2.dp).fillMaxWidth().height(2.dp))
                 } else {
                     Text("No programme info", fontSize = 11.sp, color = Faint, maxLines = 1)
                 }
-                if (next != null) {
-                    Text(
-                        "${timeText(next.start)}  ${next.title}", fontSize = 11.sp, color = Faint,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                if (next != null) "${timeText(next.start)}  ${next.title}" else "", Modifier.weight(1f),
+                fontSize = 11.sp, color = Faint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

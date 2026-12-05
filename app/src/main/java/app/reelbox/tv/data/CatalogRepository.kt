@@ -46,6 +46,9 @@ class CatalogRepository(private val context: Context) {
     val state = MutableStateFlow<LoadState>(LoadState.Idle)
     /** True while a silent background refresh runs behind a cached catalog that is already shown. */
     val refreshing = MutableStateFlow(false)
+
+    /** What the provider answered when its movie / series list came back empty (shown in Settings); null = fine. */
+    val vodNote = MutableStateFlow<String?>(null)
     private val episodeCache = ConcurrentHashMap<String, List<Episode>>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -103,7 +106,10 @@ class CatalogRepository(private val context: Context) {
             if (loadedFor == id) {
                 state.value = LoadState.Ready
                 val age = System.currentTimeMillis() - fetchedAt
-                if (age !in 0 until MAX_AGE_MS) refreshInBackground(src, settings)
+                // A saved library with channels but not one movie or series means the provider's movie list
+                // came back empty last time: fetch again now instead of waiting until the copy is old.
+                val noVod = src.type == SourceType.XTREAM && catalog.value.movies.isEmpty() && catalog.value.series.isEmpty()
+                if (age !in 0 until MAX_AGE_MS || noVod) refreshInBackground(src, settings)
                 return
             }
         }
@@ -143,9 +149,14 @@ class CatalogRepository(private val context: Context) {
                 }
             }
             progress("Merging duplicates and sorting genres…")
-            val built = withContext(Dispatchers.Default) { DiskIo.lowPriority(!foreground) { build(raw) } }
+            var built = withContext(Dispatchers.Default) { DiskIo.lowPriority(!foreground) { build(raw) } }
             raw.clear()
             coroutineContext.ensureActive()
+            // The provider sent no movies and no series this time, but we have them from before: keep those.
+            val had = catalog.value
+            if (loadedFor == id && built.movies.isEmpty() && built.series.isEmpty() && (had.movies.isNotEmpty() || had.series.isNotEmpty())) {
+                built = built.copy(movies = had.movies, series = had.series)
+            }
 
             val unchanged = withContext(Dispatchers.Default) {
                 val cur = catalog.value
@@ -273,6 +284,9 @@ class CatalogRepository(private val context: Context) {
         progress("Loading movies…")
         val vodCats = x.categories("vod")
         var movies = 0
+        // Some providers answer the (very large) movie list with nothing now and then: ask again before giving up.
+        for (attempt in 0..2) {
+        if (attempt > 0) { progress("Loading movies… (trying again)"); delay(3000) }
         x.forEachItem("get_vod_streams", lowPriority) { o ->
             val id = o.int("stream_id") ?: return@forEachItem
             out += Raw(
@@ -285,10 +299,16 @@ class CatalogRepository(private val context: Context) {
             )
             if (++movies % 5000 == 0) progress("Loading movies… $movies")
         }
+        if (movies > 0) break
+        }
 
+        var note: String? = null
+        if (movies == 0) note = "Movies: the provider sent ${x.peek("get_vod_streams")}."
         progress("Loading series…")
         val serCats = x.categories("series")
         var shows = 0
+        for (attempt in 0..2) {
+        if (attempt > 0) { progress("Loading series… (trying again)"); delay(3000) }
         x.forEachItem("get_series", lowPriority) { o ->
             val id = o.int("series_id") ?: return@forEachItem
             val backdrop = when (val b = o["backdrop_path"]) {
@@ -306,6 +326,10 @@ class CatalogRepository(private val context: Context) {
             )
             if (++shows % 5000 == 0) progress("Loading series… $shows")
         }
+        if (shows > 0) break
+        }
+        if (shows == 0) note = listOfNotNull(note, "Series: the provider sent ${x.peek("get_series")}.").joinToString(" ")
+        vodNote.value = note
         return out
     }
 

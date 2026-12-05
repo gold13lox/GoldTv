@@ -65,6 +65,17 @@ class XtreamClient(private val cfg: SourceConfig) {
             }
         }
 
+    /** The first few characters the provider answers for [action]; for telling the owner why a list came back empty. */
+    suspend fun peek(action: String): String = withContext(Dispatchers.IO) {
+        runCatching {
+            Net.open(api(action)).use { resp ->
+                val buf = ByteArray(160)
+                val n = resp.body?.byteStream()?.read(buf) ?: -1
+                if (n <= 0) "an empty answer" else "\"" + String(buf, 0, n, Charsets.UTF_8).replace(u, "***").replace(p, "***").replace('\n', ' ').trim() + "\""
+            }
+        }.getOrElse { "an error (${it.message?.take(80) ?: it.javaClass.simpleName})" }
+    }
+
     suspend fun seriesInfo(seriesId: Int): JsonObject =
         getJson(api("get_series_info", "&series_id=$seriesId")).obj() ?: JsonObject(emptyMap())
 
