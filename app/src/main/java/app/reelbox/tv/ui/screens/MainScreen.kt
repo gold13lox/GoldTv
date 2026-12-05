@@ -83,6 +83,7 @@ import app.reelbox.tv.ui.components.ItemRow
 import app.reelbox.tv.ui.components.PosterCard
 import app.reelbox.tv.ui.components.ReminderHost
 import app.reelbox.tv.ui.components.SectionTitle
+import app.reelbox.tv.ui.components.TvButton
 import app.reelbox.tv.ui.components.VSpace
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -120,6 +121,7 @@ fun MainScreen(vm: AppViewModel) {
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun NavRail(vm: AppViewModel) {
     val accent = MaterialTheme.colorScheme.primary
