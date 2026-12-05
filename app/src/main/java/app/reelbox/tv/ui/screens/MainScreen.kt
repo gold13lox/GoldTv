@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -58,12 +59,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.reelbox.tv.Graph
 import app.reelbox.tv.data.CatalogItem
+import app.reelbox.tv.data.FastText
 import app.reelbox.tv.data.GenreClassifier
 import app.reelbox.tv.data.Kind
 import app.reelbox.tv.data.Library
 import app.reelbox.tv.data.LoadState
 import app.reelbox.tv.data.PersonRef
 import app.reelbox.tv.data.Services
+import app.reelbox.tv.data.TitleSort
 import app.reelbox.tv.ui.AppViewModel
 import app.reelbox.tv.ui.GoldTokens
 import app.reelbox.tv.ui.LocalAppearance
@@ -76,6 +79,7 @@ import app.reelbox.tv.ui.components.Chip
 import app.reelbox.tv.ui.components.Focusable
 import app.reelbox.tv.ui.components.ItemRow
 import app.reelbox.tv.ui.components.PosterCard
+import app.reelbox.tv.ui.components.ReminderHost
 import app.reelbox.tv.ui.components.SectionTitle
 import app.reelbox.tv.ui.components.VSpace
 import coil.compose.AsyncImage
@@ -88,14 +92,16 @@ import kotlin.math.abs
 fun MainScreen(vm: AppViewModel) {
     val load by Graph.catalog.state.collectAsState()
     val catalog by Graph.catalog.catalog.collectAsState()
+    // "Remind me" pop-ups from the TV guide (the player shows them too).
+    ReminderHost(vm)
     Row(Modifier.fillMaxSize()) {
         NavRail(vm)
         Box(Modifier.weight(1f).fillMaxHeight()) {
             if (catalog.isEmpty && vm.tab != Tab.SETTINGS) {
                 when (val l = load) {
                     is LoadState.Loading -> Centered(l.step)
-                    is LoadState.Failed -> Centered("Couldn't load playlist:\n${l.message}\n\nCheck it under Settings → Playlists.")
-                    else -> Centered("Loading…")
+                    is LoadState.Failed -> Centered("Couldn't load playlist:\n${l.message}\n\nCheck it under Settings → Playlists, then press Refresh there.")
+                    else -> Centered("Loading your playlist…")
                 }
             } else when (vm.tab) {
                 Tab.HOME -> HomeTab(vm)
@@ -513,13 +519,22 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
 
     // Filtering, counting and sorting 50k+ titles freezes a Fire TV Stick for a second or more:
     // done on a background thread, the grid fills in when it's ready.
-    val all by produceState(emptyList<CatalogItem>(), catalog, p, kind, allLanguages, metaVersion / 200) {
+    val pool by produceState(GridPool(emptyList(), emptySet(), false), catalog, p, kind, allLanguages, metaVersion / 200) {
         val everyLanguage = allLanguages
         value = withContext(Dispatchers.Default) {
             val src = if (kind == Kind.MOVIE) lib.movies(p) else lib.series(p)
-            if (everyLanguage) src else src.filter { lib.recommendable(it) }
+            // One pass: which titles are English, and which may be listed (English + acclaimed, or everything).
+            val english = HashSet<String>(src.size)
+            val items = ArrayList<CatalogItem>(src.size)
+            for (i in src) {
+                val en = lib.isEnglish(i)
+                if (en) english += i.key
+                if (everyLanguage || en || lib.acclaimed(i)) items += i
+            }
+            GridPool(items, english, true)
         }
     }
+    val all = pool.items
     val genreCounts by produceState(emptyList<Pair<String, Int>>(), all, metaVersion / 200) {
         val src = all
         value = withContext(Dispatchers.Default) {
@@ -528,17 +543,28 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
             GenreClassifier.MOVIE_GENRES.filter { (counts[it] ?: 0) > 0 }.map { it to counts[it]!! }
         }
     }
-    val shown by produceState(emptyList<CatalogItem>(), all, genre, sort, metaVersion / 200) {
-        val src = all
+    val shown by produceState(emptyList<CatalogItem>(), pool, genre, sort, metaVersion / 200) {
+        val src = pool.items
+        val english = pool.english
         val g0 = genre
         val s0 = sort
         value = withContext(Dispatchers.Default) {
             val f = g0?.let { g -> src.filter { g in lib.genres(it) } } ?: src
+            // English first in every order: titles in other languages (the acclaimed ones, or everything with
+            // "All languages" on) follow, in the same order among themselves. "Top rated" stays a pure
+            // quality ranking; language only breaks ties there (all the unrated titles, for one).
+            fun other(i: CatalogItem) = if (i.key in english) 0 else 1
             when (s0) {
-                Sort.RATING -> f.sortedWith(compareByDescending<CatalogItem> { lib.quality(it) }.thenByDescending { lib.sortValue(it) })
-                Sort.ADDED -> f.sortedByDescending { it.added }
-                Sort.AZ -> f.sortedBy { it.title.lowercase() }
-                Sort.YEAR -> f.sortedByDescending { lib.year(it) ?: 0 }
+                Sort.RATING -> f.sortedWith(
+                    compareByDescending<CatalogItem> { lib.quality(it) }.thenBy { other(it) }.thenByDescending { lib.sortValue(it) },
+                )
+                Sort.ADDED -> f.sortedWith(compareBy<CatalogItem> { other(it) }.thenByDescending { it.added })
+                // A–Z ignores tags and symbols in front of a name ("AR| …", "[AR] …", "4K-AR - …") and a leading
+                // "The". Keys are worked out once per title, not once per comparison.
+                Sort.AZ -> f.map { Triple(other(it), TitleSort.key(it.title), it) }
+                    .sortedWith(compareBy<Triple<Int, String, CatalogItem>>({ it.first }, { it.second }))
+                    .map { it.third }
+                Sort.YEAR -> f.sortedWith(compareBy<CatalogItem> { other(it) }.thenByDescending { lib.year(it) ?: 0 })
             }
         }
     }
@@ -557,12 +583,34 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
     val gridState = rememberLazyGridState()
     LaunchedEffect(genre, sort, allLanguages) { runCatching { gridState.scrollToItem(0) } }
 
+    // The chip that opened this grid is gone, so say where the focus goes: on the genre that was picked
+    // ("All" for "All movies"), from where Right goes into the posters and Up reaches sort and language.
+    val startFocus = remember { FocusRequester() }
+    val leftState = rememberLazyListState()
+    var focusPlaced by remember(kind) { mutableStateOf(false) }
+    LaunchedEffect(genreCounts.size) {
+        if (focusPlaced) return@LaunchedEffect
+        if (startGenre != null) {
+            val i = genreCounts.indexOfFirst { it.first == startGenre }
+            if (i < 0) return@LaunchedEffect // genres not counted yet; this runs again when they are
+            runCatching { leftState.scrollToItem((GRID_LIST_FIXED_ROWS + i - 3).coerceAtLeast(0)) }
+        }
+        repeat(10) {
+            withFrameNanos { }
+            if (runCatching { startFocus.requestFocus() }.isSuccess) {
+                focusPlaced = true
+                return@LaunchedEffect
+            }
+        }
+    }
+
     Row(Modifier.fillMaxSize()) {
         // ---- Left: search, sort and genres (TiviMate-style list) ----
         LazyColumn(
             Modifier.width(176.dp).fillMaxHeight()
                 .background(GoldTokens.Panel.copy(alpha = 0.7f))
                 .drawBehind { drawRect(GoldTokens.Line, topLeft = Offset(size.width - 1.dp.toPx(), 0f), size = Size(1.dp.toPx(), size.height)) },
+            state = leftState,
             contentPadding = PaddingValues(vertical = 20.dp, horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -580,7 +628,8 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
                 })
             }
             item(key = "lang") {
-                BrowseListItem(if (allLanguages) "🌐  All languages" else "🌐  English first", selected = false, onClick = {
+                // Off (default): English-language titles plus acclaimed ones. On: everything, English still first.
+                BrowseListItem(if (allLanguages) "🌐  All languages: On" else "🌐  All languages: Off", selected = false, onClick = {
                     allLanguages = !allLanguages
                 })
             }
@@ -590,6 +639,7 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
                     "All", count = all.size, selected = genre == null,
                     onClick = { genre = null; pendingSet = false },
                     onFocused = { pendingGenre = null; pendingSet = true },
+                    modifier = if (startGenre == null) Modifier.focusRequester(startFocus) else Modifier,
                 )
             }
             items(genreCounts, key = { "g_" + it.first }) { (g, n) ->
@@ -597,6 +647,7 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
                     g, count = n, selected = genre == g,
                     onClick = { genre = g; pendingSet = false },
                     onFocused = { pendingGenre = g; pendingSet = true },
+                    modifier = if (g == startGenre) Modifier.focusRequester(startFocus) else Modifier,
                 )
             }
         }
@@ -606,7 +657,7 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
             Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(genre ?: "All", style = MaterialTheme.typography.titleLarge, color = GoldTokens.TextHi)
                 Text(
-                    "  ·  ${shown.size} titles  ·  ${sort.label}  ·  ${if (allLanguages) "all languages" else "English + acclaimed"}",
+                    "  ·  ${shown.size} titles  ·  ${sort.label}  ·  ${if (allLanguages) "all languages, English first" else "English + acclaimed"}",
                     color = GoldTokens.TextFaint, fontSize = 13.sp,
                 )
             }
@@ -616,8 +667,15 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
                 Modifier.padding(start = 24.dp, top = 4.dp, end = 24.dp),
                 color = GoldTokens.TextDim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            if (all.isNotEmpty() && shown.isEmpty()) {
-                Centered("Nothing in this genre yet")
+            if (!pool.ready) {
+                Centered(if (kind == Kind.MOVIE) "Sorting your movies…" else "Sorting your series…")
+            } else if (all.isEmpty()) {
+                Centered(
+                    if (allLanguages) "Nothing here yet.\nCheck the playlist under Settings → Playlists."
+                    else "No English-language titles found.\nTurn on \"All languages\" on the left to see everything.",
+                )
+            } else if (shown.isEmpty()) {
+                Centered("Nothing in this genre.\nPick another one on the left.")
             } else {
                 val w = 108.dp * LocalAppearance.current.cardScale
                 LazyVerticalGrid(
@@ -641,6 +699,12 @@ private fun BrowseGrid(vm: AppViewModel, kind: Kind, startGenre: String?, onBack
     }
 }
 
+/** Rows above "All" in the grid's left list: title, search, sort, language, gap. */
+private const val GRID_LIST_FIXED_ROWS = 5
+
+/** What the Movies/Series grid lists, with the keys of the English-language titles ([ready] = worked out). */
+private class GridPool(val items: List<CatalogItem>, val english: Set<String>, val ready: Boolean)
+
 /** One row in the Movies/Series left list: label, optional count, highlighted when selected. */
 @Composable
 private fun BrowseListItem(
@@ -649,8 +713,9 @@ private fun BrowseListItem(
     onClick: () -> Unit,
     count: Int? = null,
     onFocused: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
-    Focusable(onClick, Modifier.fillMaxWidth(), onFocused = onFocused, shape = GoldTokens.ShapeS, focusScale = 1.03f) { focused ->
+    Focusable(onClick, modifier.fillMaxWidth(), onFocused = onFocused, shape = GoldTokens.ShapeS, focusScale = 1.03f) { focused ->
         val accent = MaterialTheme.colorScheme.primary
         val bg = when {
             focused -> GoldTokens.focusFill(accent)
@@ -681,38 +746,134 @@ private fun BrowseListItem(
 
 // ============================ SEARCH ============================
 
+/**
+ * One search for everything: live channels, what's on TV (programme titles in the guide), people, and
+ * movies & series. English-language results come first in every section; a title that matches the words
+ * as typed still comes before loose matches, whatever its language.
+ */
 @Composable
 fun SearchTab(vm: AppViewModel) {
     val lib = Graph.library
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
+    var titles by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
+    var channels by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
     var people by remember { mutableStateOf<List<PersonRef>>(emptyList()) }
+    var programmes by remember { mutableStateOf<List<GuideSearch.Hit>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var programmeAsk by remember { mutableStateOf<GuideSearch.Hit?>(null) }
     LaunchedEffect(query) {
         delay(250)
         val q = query
-        results = withContext(Dispatchers.Default) { lib.search(q, vm.profile) }
+        if (q.isBlank()) {
+            titles = emptyList(); channels = emptyList(); people = emptyList(); programmes = emptyList()
+            searching = false
+            return@LaunchedEffect
+        }
+        searching = true
+        val p = vm.profile
+        val found = withContext(Dispatchers.Default) {
+            GuideSearch.englishFirst(lib.search(q, p), q, { FastText.simplify(it) }, { it.title }, { lib.isEnglish(it) })
+        }
+        channels = found.filter { it.kind == Kind.LIVE }.take(40)
+        titles = found.filter { it.kind != Kind.LIVE }
         people = withContext(Dispatchers.Default) { lib.searchPeople(q) }
+        searching = false
+        // Programme titles in the TV guide: on now, or starting within a day.
+        programmes = withContext(Dispatchers.Default) {
+            GuideSearch.find(
+                q, Graph.epg.guide.value, Graph.catalog.catalog.value.byKey, System.currentTimeMillis(),
+                allowed = { lib.allowed(it, p) }, isEnglish = { lib.isEnglish(it) },
+            )
+        }
     }
     Column(Modifier.fillMaxSize().padding(top = 24.dp)) {
         Box(Modifier.padding(horizontal = 40.dp).width(600.dp)) {
-            Field("Search movies, series, channels, people… (typos are fine)", query) { query = it }
+            Field("Search movies, series, channels, TV programmes, people… (typos are fine)", query) { query = it }
         }
         PhoneRemoteHint(Modifier.padding(start = 40.dp, top = 2.dp))
-        if (people.isNotEmpty()) {
-            SectionTitle("People", Modifier.padding(start = 40.dp))
-            LazyRow(contentPadding = PaddingValues(horizontal = 40.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(people, key = { it.name }) { person -> PersonCard(person) { vm.push(Screen.Person(person.id, person.name)) } }
-            }
+        val nothing = titles.isEmpty() && channels.isEmpty() && people.isEmpty() && programmes.isEmpty()
+        when {
+            query.isBlank() -> Centered(
+                "Press OK on the box above and type a title, a channel, a programme or a person.",
+                Modifier.height(160.dp),
+            )
+            nothing && searching -> Centered("Searching…", Modifier.height(160.dp))
+            nothing -> Centered("Nothing found for \"$query\".\nCheck the spelling, or try fewer words.", Modifier.height(160.dp))
         }
-        if (query.isNotBlank() && results.isEmpty()) Centered("Nothing found for \"$query\"", Modifier.height(200.dp))
+        val now = remember(programmes) { System.currentTimeMillis() }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp * LocalAppearance.current.cardScale),
-            contentPadding = PaddingValues(horizontal = 40.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(horizontal = 40.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(results, key = { it.key }) { item -> PosterCard(item, onClick = { vm.open(item) }) }
+            if (channels.isNotEmpty()) {
+                item(key = "\u0000channels", span = { GridItemSpan(maxLineSpan) }) {
+                    Column {
+                        SectionTitle("Channels  ·  OK = watch", Modifier.padding(top = 0.dp))
+                        LazyRow(contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(channels, key = { it.key }) { ch -> PosterCard(ch, onClick = { vm.open(ch) }, baseWidth = 100.dp) }
+                        }
+                    }
+                }
+            }
+            if (programmes.isNotEmpty()) {
+                item(key = "\u0000programmes", span = { GridItemSpan(maxLineSpan) }) {
+                    Column {
+                        SectionTitle("On TV  ·  now and coming up")
+                        LazyRow(contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            itemsIndexed(programmes, key = { _, h -> "${h.channel.key}@${h.programme.start}" }) { _, h ->
+                                ProgrammeCard(h, now) {
+                                    if (h.programme.start <= System.currentTimeMillis()) vm.playLive(h.channel) else programmeAsk = h
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (people.isNotEmpty()) {
+                item(key = "\u0000people", span = { GridItemSpan(maxLineSpan) }) {
+                    Column {
+                        SectionTitle("People")
+                        LazyRow(contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(people, key = { it.name }) { person -> PersonCard(person) { vm.push(Screen.Person(person.id, person.name)) } }
+                        }
+                    }
+                }
+            }
+            if (titles.isNotEmpty()) {
+                item(key = "\u0000titles", span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Movies & series") }
+                items(titles, key = { it.key }) { item -> PosterCard(item, onClick = { vm.open(item) }) }
+            }
+        }
+    }
+    programmeAsk?.let { h ->
+        ProgrammeDialog(vm, h.channel, h.programme, onDismiss = { programmeAsk = null })
+    }
+}
+
+/** A programme found in the guide: title, channel, and when it is on. */
+@Composable
+private fun ProgrammeCard(hit: GuideSearch.Hit, now: Long, onClick: () -> Unit) {
+    val pr = hit.programme
+    val time = remember { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT) }
+    val day = remember { java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT) }
+    val onNow = pr.start <= now
+    val whenText = when {
+        onNow -> "On now · until ${time.format(java.util.Date(pr.stop))}"
+        day.format(java.util.Date(pr.start)) == day.format(java.util.Date(now)) -> "Today ${time.format(java.util.Date(pr.start))}"
+        else -> "Tomorrow ${time.format(java.util.Date(pr.start))}"
+    }
+    Focusable(onClick, Modifier.width(230.dp), focusScale = 1.03f) { focused ->
+        val accent = MaterialTheme.colorScheme.primary
+        Column(
+            Modifier.fillMaxWidth().background(if (focused) GoldTokens.focusFill(accent) else GoldTokens.Raised).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(pr.title, color = GoldTokens.TextHi, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(hit.channel.title, color = GoldTokens.TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(whenText, color = if (onNow) accent else GoldTokens.TextFaint, fontSize = 12.sp, maxLines = 1, style = TabularNumbers)
         }
     }
 }
