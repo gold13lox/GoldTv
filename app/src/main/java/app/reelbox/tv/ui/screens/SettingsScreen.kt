@@ -206,6 +206,16 @@ fun SettingsTab(vm: AppViewModel) {
         TvButton("Apply & reload", { vm.refresh(false); vm.say("Applying…") })
 
         Section("About")
+        run {
+            val c = Graph.catalog.catalog.collectAsState().value
+            val rt = Runtime.getRuntime()
+            val used = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
+            Text(
+                "Library: ${c.live.size} channels, ${c.movies.size} movies, ${c.series.size} series · " +
+                    "memory in use ${used} of ${rt.maxMemory() / (1024 * 1024)} MB · details saved for ${Graph.meta.size} titles (limit ${Graph.meta.limit})",
+                Modifier.padding(bottom = 6.dp), color = GoldTokens.TextDim, fontSize = 13.sp,
+            )
+        }
         Text(
             "GoldTv 0.1 · Free, open source, no ads, no tracking, no account. GoldTv includes no channels or content: it plays the playlists you add.",
             color = GoldTokens.TextDim, fontSize = 13.sp,

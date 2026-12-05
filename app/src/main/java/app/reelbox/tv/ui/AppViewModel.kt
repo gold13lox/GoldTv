@@ -158,7 +158,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val c = Graph.catalog.catalog.value
                 // Sorting 50k+ titles takes a noticeable moment on a Fire TV Stick: keep it off the main thread.
                 val newestFirst = withContext(Dispatchers.Default) {
-                    c.movies.sortedByDescending { it.added } + c.series.sortedByDescending { it.added }
+                    // Only the newest titles are looked up in the background (see MetadataRepo.limit): two thirds movies, one third series.
+                    val n = Graph.meta.limit
+                    c.movies.sortedByDescending { it.added }.take(n * 2 / 3) + c.series.sortedByDescending { it.added }.take(n / 3)
                 }
                 Graph.meta.enrichAll(newestFirst)
                 launch { trending = Graph.meta.trendingToday() }

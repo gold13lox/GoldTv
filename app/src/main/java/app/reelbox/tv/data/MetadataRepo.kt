@@ -61,12 +61,31 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
         // Off the main thread (constructed from App.onCreate); decoded straight from the file.
         scope.launch {
             runCatching { if (file.exists()) cache.putAll(readCache()) }
+            trimCache()
             version.update { it + 1 }
             while (isActive) {
                 delay(60_000)
+                trimCache()
                 if (dirty) { dirty = false; save() }
             }
         }
+    }
+
+    /**
+     * How many titles get their details (ratings, cast, plot…) kept in memory. Each one costs a few KB, and
+     * a library of 100,000+ titles looked up in full fills a Fire TV Stick's memory: everything then crawls
+     * (constant garbage collection) or the app is closed by the system. Scaled to the memory the device gives the app.
+     */
+    val limit: Int get() = LIMIT
+
+    val size: Int get() = cache.size
+
+    /** Over the limit: keep the most recently looked-up titles, drop the rest (they are looked up again when shown). */
+    private fun trimCache() {
+        if (cache.size <= limit + limit / 4) return
+        val drop = cache.entries.sortedBy { it.value.fetchedAt }.take(cache.size - limit).map { it.key }
+        drop.forEach { cache.remove(it) }
+        dirty = true
     }
 
     @OptIn(ExperimentalSerializationApi::class)
@@ -123,6 +142,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
         backgroundJob = scope.launch {
             for (it in items) {
                 if (!isActive) break
+                if (cache.size >= limit) break // enough for the rows; the rest is looked up when it is shown
                 if (!needsFetch(it.key)) continue
                 gate.withPermit { runCatching { fetch(it) }.getOrNull()?.let { m -> put(it.key, m) } }
                 delay(200) // gentle on a Fire TV Stick (and well under TMDB's rate limit): this runs while the user browses
@@ -321,6 +341,7 @@ class MetadataRepo(private val context: Context, private val store: UserStore) {
 
     private companion object {
         const val BUMP_MS = 700L
+        val LIMIT: Int = ((Runtime.getRuntime().maxMemory() / (1024 * 1024)) * 25).toInt().coerceIn(3_000, 20_000)
     }
 }
 
