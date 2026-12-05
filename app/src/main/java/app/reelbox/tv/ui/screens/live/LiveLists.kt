@@ -25,7 +25,14 @@ internal fun countryOf(group: String): String? = when {
 }
 
 private fun subGroup(country: String, sub: String) = SUB_PREFIX + country + SUB_SEP + sub
-private fun sportGroup(country: String, sport: String) = SPORT_PREFIX + country + SUB_SEP + "Sports" + SUB_SEP + sport
+private fun sportGroup(country: String, sub: String, sport: String) = SPORT_PREFIX + country + SUB_SEP + sub + SUB_SEP + sport
+
+/** The section a section row or a network row belongs to ("News", "Sports"…), else null. */
+internal fun sectionOf(g: String): String? = when {
+    g.startsWith(SUB_PREFIX) -> g.substringAfter(SUB_SEP)
+    g.startsWith(SPORT_PREFIX) -> g.substringAfter(SUB_SEP).substringBefore(SUB_SEP)
+    else -> null
+}
 
 /** True for a group opened into Hockey / Basketball… (remembered across visits to the Live tab). */
 internal fun isSportGroup(g: String) = g.startsWith(SPORT_PREFIX)
@@ -57,7 +64,8 @@ internal class LiveLists private constructor(
     val hasCountries: Boolean get() = countries.size >= 2
 
     fun subs(country: String): List<String> = subsByCountry[country] ?: emptyList()
-    fun sports(country: String): List<String> = sportsByCountry[country] ?: emptyList()
+    /** Networks inside [country]'s News or Sports section ([sub]). */
+    fun sports(country: String, sub: String): List<String> = sportsByCountry[country + SUB_SEP + sub] ?: emptyList()
 
     /** Channels of group [g] (not Favorites / All), or an empty list. */
     fun group(g: String): List<CatalogItem> = groups[g] ?: emptyList()
@@ -145,7 +153,7 @@ internal class LiveLists private constructor(
                 if (p.country == Countries.OTHER) other = true else found += p.country
                 byCountry.getOrPut(p.country) { ArrayList() } += c
                 bySub.getOrPut(p.country) { HashMap() }.getOrPut(p.sub) { ArrayList() } += c
-                if (p.sport != null) bySport.getOrPut(p.country) { HashMap() }.getOrPut(p.sport) { ArrayList() } += c
+                if (p.sport != null) bySport.getOrPut(p.country + SUB_SEP + p.sub) { HashMap() }.getOrPut(p.sport) { ArrayList() } += c
             }
 
             val ordered = Countries.orderCountries(found)
@@ -172,14 +180,14 @@ internal class LiveLists private constructor(
                     groups[subGroup(country, s)] = list
                     countryCounts[subGroup(country, s)] = list.size
                 }
-                val sportMap = bySport[country]
-                if (sportMap != null) {
+                for (s in subs) {
+                    val sportMap = bySport[country + SUB_SEP + s] ?: continue
                     val sports = Countries.orderSports(sportMap.keys)
-                    sportsByCountry[country] = sports
+                    sportsByCountry[country + SUB_SEP + s] = sports
                     for (sp in sports) {
                         val list = smartSorted(sportMap[sp] ?: ArrayList())
-                        groups[sportGroup(country, sp)] = list
-                        countryCounts[sportGroup(country, sp)] = list.size
+                        groups[sportGroup(country, s, sp)] = list
+                        countryCounts[sportGroup(country, s, sp)] = list.size
                     }
                 }
                 // A whole country: its sections in section order (News, Sports, …), each in smart order;
@@ -220,11 +228,19 @@ internal class LiveLists private constructor(
 internal fun hasCountries(channels: List<CatalogItem>): Boolean =
     LiveLists.of(channels)?.hasCountries ?: (Countries.countries(channels).size >= 2)
 
-/** A section that opens into a further level ("Sports" → Hockey, Basketball…). */
-internal fun hasSportsLevel(g: String) = g.startsWith(SUB_PREFIX) && g.substringAfter(SUB_SEP) == "Sports"
+/** A section that can open into a further level ("Sports" → TSN, Sportsnet…; "News" → CBC, CNN…). */
+internal fun hasSportsLevel(g: String) = g.startsWith(SUB_PREFIX) && Countries.hasThird(g.substringAfter(SUB_SEP))
+
+/** True when section row [g] really has networks to open into for this channel list. */
+internal fun hasThirdLevel(channels: List<CatalogItem>, g: String): Boolean {
+    if (!hasSportsLevel(g)) return false
+    val country = countryOf(g) ?: return false
+    val sub = g.substringAfter(SUB_SEP)
+    return (LiveLists.of(channels)?.sports(country, sub) ?: Countries.sports(channels, country, sub)).isNotEmpty()
+}
 internal fun isSectionGroup(g: String) = g.startsWith(SUB_PREFIX)
 
-internal fun countryGroups(channels: List<CatalogItem>, expanded: String?, sportsOpen: Boolean = false): List<String> {
+internal fun countryGroups(channels: List<CatalogItem>, expanded: String?, openSection: String? = null): List<String> {
     val lists = LiveLists.of(channels)
     val out = ArrayList<String>()
     out += GROUP_FAVORITES
@@ -233,8 +249,8 @@ internal fun countryGroups(channels: List<CatalogItem>, expanded: String?, sport
         out += countryGroup(c)
         if (c == expanded) (lists?.subs(c) ?: Countries.subs(channels, c)).forEach { s ->
             out += subGroup(c, s)
-            if (s == "Sports" && sportsOpen) {
-                (lists?.sports(c) ?: Countries.sports(channels, c)).forEach { sp -> out += sportGroup(c, sp) }
+            if (s == openSection && Countries.hasThird(s)) {
+                (lists?.sports(c, s) ?: Countries.sports(channels, c, s)).forEach { sp -> out += sportGroup(c, s, sp) }
             }
         }
     }
@@ -251,7 +267,7 @@ private fun countryCounts(channels: List<CatalogItem>, favs: Set<String>, expand
         val g = countryGroup(p.country)
         m[g] = (m[g] ?: 0) + 1
         if (p.country == expanded && p.sport != null) {
-            val k = sportGroup(p.country, p.sport)
+            val k = sportGroup(p.country, p.sub, p.sport)
             m[k] = (m[k] ?: 0) + 1
         }
         if (p.country == expanded && p.sub.isNotBlank()) {
@@ -264,9 +280,9 @@ private fun countryCounts(channels: List<CatalogItem>, favs: Set<String>, expand
 
 internal fun liveGroups(
     channels: List<CatalogItem>, showProvider: Boolean, byCountry: Boolean = false, expanded: String? = null,
-    sportsOpen: Boolean = false,
+    openSection: String? = null,
 ): List<String> {
-    if (byCountry && hasCountries(channels)) return countryGroups(channels, expanded, sportsOpen)
+    if (byCountry && hasCountries(channels)) return countryGroups(channels, expanded, openSection)
     LiveLists.of(channels)?.let { return it.typeGroupList(showProvider) }
     val auto = GenreClassifier.LIVE_GROUPS.filter { g -> channels.any { it.genres.firstOrNull() == g } }
     val provider = if (showProvider) channels.flatMap { it.categories }.distinct().sorted() else emptyList()
@@ -341,8 +357,9 @@ internal fun filterGroup(
         g.startsWith(SPORT_PREFIX) -> {
             val idx = Countries.index(channels)
             val country = g.removePrefix(SPORT_PREFIX).substringBefore(SUB_SEP)
+            val sub = sectionOf(g)
             val sp = g.substringAfterLast(SUB_SEP)
-            smartSorted(channels.filter { idx[it.key]?.let { p -> p.country == country && p.sport == sp } == true }, smart)
+            smartSorted(channels.filter { idx[it.key]?.let { p -> p.country == country && p.sub == sub && p.sport == sp } == true }, smart)
         }
         g.startsWith(SUB_PREFIX) -> {
             val idx = Countries.index(channels)

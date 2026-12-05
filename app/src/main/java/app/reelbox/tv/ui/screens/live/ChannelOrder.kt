@@ -194,7 +194,7 @@ internal object ChannelOrder {
         "msnbc" to "msnbc|ms now",
         "fox news" to "fox news",
         "cnbc" to "cnbc",
-        "bloomberg" to "bloomberg",
+        "bloomberg" to "bnn bloomberg|bnn|bloomberg",
         "bbc news" to "bbc (?:world )?news",
         "sky news" to "sky news",
         "abc news" to "abc news",
@@ -264,6 +264,52 @@ internal object ChannelOrder {
     private val networkPattern: Pattern =
         Pattern.compile("(?:the )?(?:" + NETWORKS.joinToString("|") { "(" + it.second + ")" } + ")(?![a-z])")
     private val UNKNOWN = NETWORKS.size
+
+    // ------------------------------------------------------------------ network names for the drop-downs
+
+    /** How a network is written in the Live TV drop-downs (News → CBC, CNN…; Sports → TSN, Sportsnet…). */
+    private val DISPLAY: Map<String, String> = mapOf(
+        "cbc news" to "CBC News", "ctv news" to "CTV News", "global news" to "Global News", "cp24" to "CP24", "cpac" to "CPAC",
+        "cnn" to "CNN", "msnbc" to "MSNBC", "fox news" to "Fox News", "cnbc" to "CNBC", "bloomberg" to "Bloomberg",
+        "bbc news" to "BBC News", "sky news" to "Sky News", "abc news" to "ABC News", "cbs news" to "CBS News",
+        "nbc news" to "NBC News", "newsnation" to "NewsNation", "hln" to "HLN", "fox business" to "Fox Business",
+        "weather" to "Weather", "newsmax" to "Newsmax", "al jazeera" to "Al Jazeera", "gb news" to "GB News",
+        "euronews" to "Euronews", "france 24" to "France 24", "dw" to "DW",
+        "tsn" to "TSN", "sportsnet" to "Sportsnet", "onesoccer" to "OneSoccer", "espn" to "ESPN", "fox sports" to "Fox Sports",
+        "nbc sports" to "NBC Sports", "cbs sports" to "CBS Sports", "tnt" to "TNT / TBS", "nfl" to "NFL", "nba" to "NBA",
+        "mlb" to "MLB", "nhl" to "NHL", "golf" to "Golf", "big ten" to "Big Ten", "sec" to "SEC", "acc" to "ACC",
+        "sky sports" to "Sky Sports", "tnt sports uk" to "BT Sport", "bein" to "beIN Sports", "dazn" to "DAZN",
+        "eurosport" to "Eurosport", "premier sports" to "Premier Sports", "tennis" to "Tennis", "fight network" to "Fight Network",
+        "ufc" to "UFC", "wwe" to "WWE", "willow" to "Willow", "tva sports" to "TVA Sports", "rds" to "RDS",
+        "cbc" to "CBC", "ctv" to "CTV", "global" to "Global", "citytv" to "Citytv", "chch" to "CHCH", "omni" to "OMNI",
+        "abc" to "ABC", "cbs" to "CBS", "nbc" to "NBC", "fox" to "Fox", "pbs" to "PBS", "cw" to "The CW", "bbc" to "BBC",
+        "itv" to "ITV", "channel 4" to "Channel 4", "channel 5" to "Channel 5",
+    )
+
+    /** In News a network's news channel and its local stations share one drop-down ("CBC News Network" + "CBC Vancouver" → CBC). */
+    private val NEWS_MERGE: Map<String, String> = mapOf(
+        "cbc news" to "CBC", "ctv news" to "CTV", "global news" to "Global", "abc news" to "ABC", "cbs news" to "CBS",
+        "nbc news" to "NBC", "bbc news" to "BBC", "fox business" to "Fox News",
+    )
+
+    private val labels: List<String> = NETWORKS.map { DISPLAY[it.first] ?: it.first.uppercase() }
+    private val newsLabels: List<String> = NETWORKS.mapIndexed { i, it -> NEWS_MERGE[it.first] ?: labels[i] }
+
+    /** Label → position: big networks first, in the order of [NETWORKS]. */
+    private val labelOrder: Map<String, Int> = HashMap<String, Int>().also { m ->
+        for (i in NETWORKS.indices) for (l in listOf(newsLabels[i], labels[i])) if (l !in m) m[l] = i
+    }
+
+    /** The network a channel belongs to ("TSN 4" → "TSN", "CNN International" → "CNN"), or null if not a known one. */
+    fun networkLabel(title: String, news: Boolean): String? {
+        val m = networkPattern.matcher(norm(title))
+        if (!m.lookingAt()) return null
+        for (i in 1..m.groupCount()) if (m.start(i) >= 0) return if (news) newsLabels[i - 1] else labels[i - 1]
+        return null
+    }
+
+    /** Position of a drop-down label among the known networks; unknown labels (Hockey, Other…) come after them. */
+    fun labelPosition(label: String): Int = labelOrder[label] ?: Int.MAX_VALUE
 
     /** Sportsnet's own order: ONE, East, Ontario, West, Pacific, 360, World. */
     private val sportsnetOrder = listOf("1", "one", "east", "ontario", "west", "pacific", "360", "world")

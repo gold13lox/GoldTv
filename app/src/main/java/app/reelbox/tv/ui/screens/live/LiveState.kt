@@ -175,12 +175,13 @@ internal class LiveController(private val vm: AppViewModel) {
     /** Country opened with OK in the groups list (its News/Sports/… sections show underneath). */
     var expandedCountry by mutableStateOf(countryOf(LiveMemory.group))
 
-    /** Sports opened into Hockey / Basketball / Soccer… inside the open country. */
-    var sportsOpen by mutableStateOf(isSportGroup(LiveMemory.group))
+    /** The section opened into its networks inside the open country ("Sports" → TSN, Sportsnet…; "News" → CBC, CNN…). */
+    var openSection by mutableStateOf(if (isSportGroup(LiveMemory.group)) sectionOf(LiveMemory.group) else null)
 
-    /** OK on "Sports": show its sports underneath (and its channels), or fold them away again. */
+    /** OK on "Sports" or "News": show its networks underneath (and its channels), or fold them away again. */
     fun toggleSports(g: String) {
-        sportsOpen = !sportsOpen
+        val s = sectionOf(g)
+        openSection = if (openSection == s) null else s
         selectGroup(g, enterList = false)
     }
 

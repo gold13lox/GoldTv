@@ -8,7 +8,17 @@ import app.reelbox.tv.data.CatalogItem
  * or, failing that, from the channel name prefix ("US: CNN", "CA | CBC").
  */
 internal object Countries {
+    /**
+     * [sport] is the third level inside News and Sports: the network (TSN, Sportsnet, CNN, CBC…), for sports
+     * channels of no known network the sport (Hockey, Soccer…), else "Other news" / "Other sports".
+     * Null in every other section, and in a News/Sports section that would have just one such group.
+     */
     data class Place(val country: String, val sub: String, val sport: String? = null)
+
+    const val OTHER_NEWS = "Other news"
+    const val OTHER_SPORTS = "Other sports"
+    /** Sections that open into networks. */
+    internal fun hasThird(sub: String) = sub == "Sports" || sub == "News"
 
     /** Shown first in the list; everything else keeps the provider's order. */
     private val PINNED = listOf("Canada", "United States")
@@ -134,10 +144,38 @@ internal object Countries {
             val n = ChannelTypes.norm(c.title)
             val type = ChannelTypes.classify(info, n, c.genres.firstOrNull())
             val country = raw?.country ?: OTHER
-            val sport = if (type == "Sports") ChannelTypes.sportNorm(info.norm, n, country) else null
+            val sport = when (type) {
+                "Sports" -> ChannelOrder.networkLabel(c.title, news = false)
+                    ?: ChannelTypes.sportNorm(info.norm, n, country).let { if (it == ChannelTypes.GENERAL_SPORTS) OTHER_SPORTS else "\u0001$it" }
+                "News" -> ChannelOrder.networkLabel(c.title, news = true) ?: OTHER_NEWS
+                else -> null
+            }
             val place = Place(country, type, sport)
             m[c.key] = shared.getOrPut(place) { place }
         }
+        // Tidy the third level: a sport with a single channel joins "Other sports", and a News / Sports
+        // section that ends up with one group only gets no third level at all.
+        val counts = HashMap<Place, Int>()
+        for (p in m.values) if (p.sport != null) counts[p] = (counts[p] ?: 0) + 1
+        val fixed = HashMap<Place, Place>()
+        for ((p, n) in counts) {
+            val label = p.sport ?: continue
+            val out = when {
+                !label.startsWith("\u0001") -> p
+                n >= 2 -> p.copy(sport = label.substring(1))
+                else -> p.copy(sport = OTHER_SPORTS)
+            }
+            fixed[p] = shared.getOrPut(out) { out }
+        }
+        val perSection = HashMap<String, HashSet<String>>()
+        for (p in fixed.values) perSection.getOrPut(p.country + "\u0000" + p.sub) { HashSet() } += p.sport ?: continue
+        for ((from, to) in fixed.entries.toList()) {
+            if ((perSection[to.country + "\u0000" + to.sub]?.size ?: 0) < 2) {
+                val bare = Place(to.country, to.sub, null)
+                fixed[from] = shared.getOrPut(bare) { bare }
+            }
+        }
+        if (fixed.isNotEmpty()) for (e in m.entries) fixed[e.value]?.let { e.setValue(it) }
         return m
     }
 
@@ -153,13 +191,13 @@ internal object Countries {
         return lastOrder + if (lastHasOther && lastOrder.isNotEmpty()) listOf(OTHER) else emptyList()
     }
 
-    /** Sports inside one country (Hockey, Basketball, Soccer…), A–Z with "General sports" last. */
-    fun sports(channels: List<CatalogItem>, country: String): List<String> {
+    /** The networks (and sports) inside one country's News or Sports section, big networks first. */
+    fun sports(channels: List<CatalogItem>, country: String, sub: String = "Sports"): List<String> {
         val idx = index(channels)
         val present = HashSet<String>()
         for (c in channels) {
             val p = idx[c.key] ?: continue
-            if (p.country == country && p.sport != null) present += p.sport
+            if (p.country == country && p.sub == sub && p.sport != null) present += p.sport
         }
         return orderSports(present)
     }
@@ -173,10 +211,11 @@ internal object Countries {
             present.filter { it != "Other" && it !in FIRST_SUBS }.sortedBy { it.lowercase() } +
             if ("Other" in present) listOf("Other") else emptyList()
 
-    /** [present] sports A–Z with "General sports" last. */
+    /** Third-level groups in display order: known networks (big ones first), then sports A–Z, "Other …" last. */
     internal fun orderSports(present: Collection<String>): List<String> {
-        val g = ChannelTypes.GENERAL_SPORTS
-        return present.filter { it != g }.sortedBy { it.lowercase() } + if (g in present) listOf(g) else emptyList()
+        fun isOther(s: String) = s == OTHER_NEWS || s == OTHER_SPORTS || s == ChannelTypes.GENERAL_SPORTS
+        return present.filter { !isOther(it) }
+            .sortedWith(compareBy<String>({ ChannelOrder.labelPosition(it) }, { it.lowercase() })) + present.filter { isOther(it) }
     }
 
     /** Channel types inside one country: News, Sports, then the rest A–Z with "Other" last. */

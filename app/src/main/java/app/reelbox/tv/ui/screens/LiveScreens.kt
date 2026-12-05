@@ -118,6 +118,8 @@ import app.reelbox.tv.ui.screens.live.applyHidden
 import app.reelbox.tv.ui.screens.live.channelNumbers
 import app.reelbox.tv.ui.screens.live.filterGroup
 import app.reelbox.tv.ui.screens.live.hasSportsLevel
+import app.reelbox.tv.ui.screens.live.hasThirdLevel
+import app.reelbox.tv.ui.screens.live.sectionOf
 import app.reelbox.tv.ui.screens.live.isCountryGroup
 import app.reelbox.tv.ui.screens.live.countryOf
 import app.reelbox.tv.ui.screens.live.groupCounts
@@ -178,7 +180,7 @@ fun LiveTab(vm: AppViewModel) {
     val sortingCountries = byCountryWanted && !sortReady
     val byCountry = byCountryWanted && countriesFound
     val expanded = if (byCountry) ctrl.expandedCountry else null
-    val sportsOpen = ctrl.sportsOpen
+    val sportsOpen = ctrl.openSection
     // Favourite channels in the order the user gave them (a set compares equal whatever its order, so the
     // key is the list), and the channels watched last, newest first.
     val favKeys = favs.toList()
@@ -464,10 +466,10 @@ private fun GroupsPane(
     // A country (or its Sports) was just opened: bring the country to the top of the pane, so the
     // sections that appeared under it are in view. Nothing moves when one is closed.
     val expandedNow = ctrl.expandedCountry
-    val sportsNow = ctrl.sportsOpen
+    val sportsNow = ctrl.openSection
     val lastOpen = remember { arrayOf<Any?>(expandedNow, sportsNow) }
     LaunchedEffect(expandedNow, sportsNow) {
-        val opened = (expandedNow != null && expandedNow != lastOpen[0]) || (sportsNow && lastOpen[1] != true)
+        val opened = (expandedNow != null && expandedNow != lastOpen[0]) || (sportsNow != null && sportsNow != lastOpen[1])
         lastOpen[0] = expandedNow
         lastOpen[1] = sportsNow
         if (!opened || expandedNow == null) return@LaunchedEffect
@@ -525,7 +527,7 @@ private fun GroupsPane(
         ) {
             items(groups, key = { it }, contentType = { 0 }) { g ->
                 val country = isCountryGroup(g)
-                val sports = hasSportsLevel(g)
+                val sports = hasThirdLevel(ctrl.channels, g)
                 GroupRow(
                     group = g,
                     label = groupTitle(g),
@@ -536,14 +538,14 @@ private fun GroupsPane(
                     onClick = {
                         when {
                             isCountryGroup(it) -> ctrl.toggleCountry(it)
-                            hasSportsLevel(it) -> ctrl.toggleSports(it)
+                            hasThirdLevel(ctrl.channels, it) -> ctrl.toggleSports(it)
                             else -> onEnterGroup(it)
                         }
                     },
                     onLongClick = { ctrl.groupActionsFor = it },
                     level = groupLevel(g),
                     expandable = country || sports,
-                    expanded = (country && countryOf(g) == expandedNow) || (sports && sportsNow),
+                    expanded = (country && countryOf(g) == expandedNow) || (sports && sportsNow == sectionOf(g)),
                 )
             }
         }
