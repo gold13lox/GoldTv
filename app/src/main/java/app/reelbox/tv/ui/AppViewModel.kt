@@ -85,6 +85,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** After a backup was restored on a fresh install: leave the Setup screen and load the playlist. */
+    fun restored() {
+        val s = store.state.value
+        if (s.sources.isEmpty()) return
+        val only = s.profiles.singleOrNull()
+        if (only != null && only.pin.isNullOrEmpty()) { profile = only; reset(Screen.Main) } else reset(Screen.Profiles)
+        refresh(false)
+        say("Your GoldTv setup was restored from the backup")
+    }
+
     /** Every screen change goes through here, so playback started from any screen is VPN-gated. */
     fun push(s: Screen) {
         if (!vpnAllows(s)) return

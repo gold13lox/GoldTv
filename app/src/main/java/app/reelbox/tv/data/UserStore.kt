@@ -45,4 +45,20 @@ class UserStore(context: Context) {
             tmp.renameTo(file)
         }
     }
+
+    /** Writes the backup copy. Returns null on success, else a plain reason. */
+    fun backupNow(): String? {
+        if (state.value.sources.isEmpty()) return "Nothing to back up yet: add a playlist first"
+        return Backup.write(Net.json.encodeToString(AppState.serializer(), state.value))
+    }
+
+    /** Loads the backup copy if there is one. Returns true when the state was replaced. */
+    fun restoreBackup(): Boolean {
+        val text = Backup.read() ?: return false
+        val restored = runCatching { Net.json.decodeFromString(AppState.serializer(), text) }.getOrNull() ?: return false
+        if (restored.sources.isEmpty()) return false
+        state.value = restored
+        saveNow()
+        return true
+    }
 }

@@ -65,6 +65,7 @@ fun SettingsTab(vm: AppViewModel) {
             TvButton("Exit GoldTv", { activity?.finish() })
         }
         UpdateSettings()
+        BackupSettings(vm)
 
         // ---------------- Playlists ----------------
         Section("Playlists")
