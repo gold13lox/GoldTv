@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Runs GoldTv on an Android TV emulator with a fake playlist and saves screenshots of each step.
 set -u
+exec 2>&1
+# hard stop so the job can never hang
+( sleep 840; echo TIMEOUT; pkill -f 'http.server 8000'; kill -9 $$ ) </dev/null >/dev/null 2>&1 &
 mkdir -p shots
 N=0
 shot() { N=$((N+1)); adb exec-out screencap -p > "shots/$(printf %02d $N)-$1.png"; echo "shot $N $1"; }
@@ -8,7 +11,7 @@ key() { for k in "$@"; do adb shell input keyevent "$k"; sleep 0.6; done; }
 # Go to a tab of the left menu by position (Home=1 … Live TV=5, TV Guide=6, Settings=8).
 tab() { key DPAD_LEFT DPAD_LEFT DPAD_LEFT DPAD_LEFT; for i in 1 2 3 4 5 6 7 8 9 10; do key DPAD_UP; done; for i in $(seq 1 "$1"); do key DPAD_DOWN; done; key DPAD_CENTER; }
 
-(cd www && python3 -m http.server 8000 >/dev/null 2>&1 &)
+(cd www && setsid nohup python3 -m http.server 8000 </dev/null >/dev/null 2>&1 &)
 sleep 1; curl -sI -m 5 http://127.0.0.1:8000/test.m3u | head -1
 adb reverse tcp:8000 tcp:8000
 adb logcat -c || true
@@ -63,3 +66,5 @@ grep -n "FATAL EXCEPTION" -A 25 shots/logcat.txt > shots/crashes.txt || echo "no
 grep -i "ANR in\|Skipped [0-9]* frames" shots/logcat.txt | grep -v "( 13[0-9][0-9])" | tail -60 > shots/jank.txt || true
 gzip -9 shots/logcat.txt
 head -60 shots/crashes.txt
+pkill -f 'http.server 8000' || true
+exit 0
